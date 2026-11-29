@@ -431,4 +431,93 @@ describe("identity component isolation", () => {
     });
     expect(result.authors).toHaveLength(1);
   });
+
+  test("merges split fragmentless JSON-LD @id fragments when one omits url and another provides url", () => {
+    const page = "https://publisher.example/news/story";
+    const profileUrl = "https://publisher.example/authors/alice";
+
+    const jsonLdOnly = parseHtml({
+      pageUrl: page,
+      html: `
+        <script type="application/ld+json">${JSON.stringify({
+          "@context": "https://schema.org",
+          "@type": "NewsArticle",
+          url: page,
+          headline: "Story",
+          author: {
+            "@type": "Person",
+            "@id": "https://publisher.example/entities/42/",
+            name: "Alice Reporter",
+            email: "alice@example.org",
+          },
+        })}</script>
+        <script type="application/ld+json">${JSON.stringify({
+          "@context": "https://schema.org",
+          "@type": "NewsArticle",
+          url: page,
+          headline: "Story",
+          author: {
+            "@type": "Person",
+            "@id": "https://publisher.example/entities/42",
+            url: profileUrl,
+            name: "Alice Reporter",
+            jobTitle: "Reporter",
+          },
+        })}</script>
+      `,
+    });
+    expect(jsonLdOnly.author).toMatchObject({
+      name: "Alice Reporter",
+      slug: "alice",
+      designation: "Reporter",
+      email: "alice@example.org",
+    });
+    expect(jsonLdOnly.authors).toHaveLength(1);
+    expect(jsonLdOnly.review).toEqual([]);
+
+    const wwwPage = "https://www.publisher.example/news/story";
+    const withHydration = parseHtml({
+      pageUrl: wwwPage,
+      html: `
+        <script id="static-page">${JSON.stringify({
+          qt: {
+            data: {
+              story: {
+                authors: [{ id: 10, slug: "alice", name: "Alice Reporter", url: profileUrl }],
+                comments: [{ author: { id: 901, slug: "alice", name: "Commenter Alice" } }],
+              },
+            },
+          },
+        })}</script>
+        <script type="application/ld+json">${JSON.stringify({
+          "@context": "https://schema.org",
+          "@type": "NewsArticle",
+          url: wwwPage,
+          headline: "Story",
+          author: {
+            "@type": "Person",
+            "@id": "https://www.publisher.example/entities/alice",
+            name: "Alice Reporter",
+            email: "alice@example.org",
+          },
+        })}</script>
+        <script type="application/ld+json">${JSON.stringify({
+          "@context": "https://schema.org",
+          "@type": "Person",
+          "@id": "https://publisher.example/entities/alice",
+          url: profileUrl,
+          name: "Alice Reporter",
+          jobTitle: "Reporter",
+        })}</script>
+      `,
+    });
+    expect(withHydration.author).toMatchObject({
+      name: "Alice Reporter",
+      id: 10,
+      slug: "alice",
+      email: "alice@example.org",
+      designation: "Reporter",
+    });
+    expect(withHydration.authors).toHaveLength(1);
+  });
 });
