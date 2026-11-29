@@ -438,6 +438,16 @@ export function parseFlightRecords(
 
   const origins = new WeakMap<object, string>();
   const memo = new Map<string, { value: unknown; height: number }>();
+  const contextualMemo = new Map<
+    string,
+    {
+      value: unknown;
+      height: number;
+      ancestors: Map<string, unknown>;
+      dependencies: Set<string>;
+    }
+  >();
+  let contextualEntries = 0;
   const partial = new Map<string, Map<number, unknown>>();
   let depthTruncations = 0;
   let peakDepth = 0;
@@ -459,6 +469,26 @@ export function parseFlightRecords(
     if (resolving.has(normalizedId)) {
       dependencies[dependencies.length - 1]?.add(normalizedId);
       return active.get(normalizedId);
+    }
+    const contextual = contextualMemo.get(normalizedId);
+    let contextMatches =
+      !!contextual &&
+      depth + contextual.height <= context.limits.maxDecodeDepth &&
+      contextual.ancestors.size === resolving.size;
+    if (contextual && contextMatches) {
+      for (const [ancestor, value] of contextual.ancestors) {
+        if (exhausted()) return undefined;
+        nodes++;
+        if (!resolving.has(ancestor) || active.get(ancestor) !== value) {
+          contextMatches = false;
+          break;
+        }
+      }
+    }
+    if (contextual && contextMatches) {
+      peakDepth = Math.max(peakDepth, depth + contextual.height);
+      for (const dependency of contextual.dependencies) dependencies[dependencies.length - 1]?.add(dependency);
+      return contextual.value;
     }
     const partialAtDepth = partial.get(normalizedId);
     if (partialAtDepth?.has(depth)) {
@@ -483,6 +513,22 @@ export function parseFlightRecords(
       dependencies.pop();
       recordDependencies.delete(normalizedId);
       for (const dependency of recordDependencies) dependencies[dependencies.length - 1]?.add(dependency);
+      if (incomplete === previousIncomplete && depthTruncations === previousTruncations && recordDependencies.size) {
+        const previousSize = contextualMemo.get(normalizedId)?.ancestors.size ?? 0;
+        if (
+          contextualEntries - previousSize + resolving.size <= context.limits.maxDecodeNodes &&
+          nodes + resolving.size <= context.limits.maxDecodeNodes
+        ) {
+          nodes += resolving.size;
+          contextualMemo.set(normalizedId, {
+            value,
+            height,
+            ancestors: new Map([...resolving].map((ancestor) => [ancestor, active.get(ancestor)])),
+            dependencies: recordDependencies,
+          });
+          contextualEntries += resolving.size - previousSize;
+        }
+      }
       if (incomplete === previousIncomplete && recordDependencies.size === 0) {
         if (depthTruncations === previousTruncations) memo.set(normalizedId, { value, height });
         else {

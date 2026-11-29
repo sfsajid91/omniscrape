@@ -154,9 +154,10 @@ function sameIdentity(a: AuthorCandidate, b: AuthorCandidate): boolean {
   try {
     const profileUrl = new URL(leftIsUrl ? left : right);
     const prefix = `${source.slice("hydration:".length)}@`;
-    const suffix = `:${String(cms.profile.id).replace(/\/+$/, "")}`;
-    if (!cms.identity?.startsWith(prefix) || !cms.identity.replace(/\/+$/, "").endsWith(suffix)) return false;
+    const suffix = `:${String(cms.profile.id).trim().replace(/\/+$/, "")}`;
+    if (!cms.identity?.startsWith(prefix) || !cms.identity.trim().replace(/\/+$/, "").endsWith(suffix)) return false;
     const cmsHost = cms.identity
+      .trim()
       .replace(/\/+$/, "")
       .slice(prefix.length, -suffix.length)
       .toLowerCase()
@@ -182,7 +183,7 @@ function identityIndex(
   const cmsKey = (candidate: AuthorCandidate): string | undefined => {
     const source = candidate.evidence.id?.source;
     if (!source?.startsWith("hydration:") || candidate.profile.id === undefined) return undefined;
-    const id = String(candidate.profile.id).replace(/\/+$/, "").toLowerCase();
+    const id = String(candidate.profile.id).trim().replace(/\/+$/, "").toLowerCase();
     const namespace = source.slice("hydration:".length).toLowerCase();
     const raw = candidate.identity?.trim().replace(/\/+$/, "").toLowerCase();
     if (raw && !/^https?:\/\//i.test(raw)) {
@@ -248,8 +249,8 @@ function identityIndex(
       }
     } else if (id && cmsKey(candidate)) {
       const source = candidate.evidence.id!.source.slice("hydration:".length);
-      const normalized = candidate.identity!.replace(/\/+$/, "");
-      const suffix = `:${String(candidate.profile.id).replace(/\/+$/, "")}`;
+      const normalized = candidate.identity!.trim().replace(/\/+$/, "");
+      const suffix = `:${String(candidate.profile.id).trim().replace(/\/+$/, "")}`;
       if (normalized.startsWith(`${source}@`) && normalized.endsWith(suffix)) {
         const publisher = normalized
           .slice(source.length + 1, -suffix.length)
@@ -278,13 +279,25 @@ function identityIndex(
     const id = cachedId(candidate);
     const cms = cmsKey(candidate);
     if (!id || !/^https?:\/\//i.test(id) || !cms) continue;
-    const key = `${id}\0${String(candidate.profile.id).replace(/\/+$/, "").toLowerCase()}`;
+    const key = `${id}\0${String(candidate.profile.id).trim().replace(/\/+$/, "").toLowerCase()}`;
     const previous = profileIds.get(key);
     if (previous) {
       const left = canonicalCms(cms);
       const right = canonicalCms(previous);
       if (left !== right) cmsAliases.set(left, right);
     } else profileIds.set(key, cms);
+  }
+  const profileCms = new Map<string, Set<string>>();
+  for (const candidate of unique) {
+    const id = cachedId(candidate);
+    const cms = cmsKey(candidate);
+    if (!id || !/^https?:\/\//i.test(id) || !cms) continue;
+    let claims = profileCms.get(id);
+    if (!claims) {
+      claims = new Set();
+      profileCms.set(id, claims);
+    }
+    claims.add(canonicalCms(cms));
   }
   const components = new Map<number, { graphs: Set<string>; urls: Set<string>; cms: Set<string> }>();
   const lookup = new Map<AuthorCandidate, number>();
@@ -322,9 +335,12 @@ function identityIndex(
     if (!left || !right) return false;
     if (left === right && (a.identityKind === "jsonld-id") === (b.identityKind === "jsonld-id")) {
       const component = components.get(componentKey(a)!);
+      if ((profileCms.get(left)?.size ?? 0) > 1 && !!cmsKey(a) !== !!cmsKey(b)) return false;
       if (
         component &&
         component.cms.size > 1 &&
+        cmsKey(a) &&
+        cmsKey(b) &&
         (cmsKey(a) && canonicalCms(cmsKey(a)!)) !== (cmsKey(b) && canonicalCms(cmsKey(b)!))
       )
         return false;

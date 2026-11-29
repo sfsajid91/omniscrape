@@ -68,4 +68,18 @@ describe("hydration aggregate budgets", () => {
     );
     expect(result.authors.filter(({ profile }) => profile.name === "Alice")).toHaveLength(1);
   });
+
+  test("keeps primary Flight authors when an excluded path shares their record", () => {
+    const roots = [
+      `{"story":{"authors":"$2"},"relatedStories":[{"authors":"$2"}]}`,
+      `{"relatedStories":[{"authors":"$2"}],"story":{"authors":"$2"}}`,
+      `{"story":{"authors":"$2"},"user":{"authors":"$2"}}`,
+      `{"article":"$4","blog":"$4"}`,
+    ];
+    for (const root of roots) {
+      const rows = `0:${root}\n1:{"name":"Alice Writer","url":"https://example.com/authors/alice"}\n2:["$1"]${root.includes("$4") ? '\n4:{"authors":"$2"}' : ""}`;
+      const result = parseHtml({ html: script(`self.__next_f.push([1,${JSON.stringify(rows)}])`), pageUrl });
+      expect(result.author.name).toBe("Alice Writer");
+    }
+  });
 });
