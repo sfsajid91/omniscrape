@@ -3527,5 +3527,199 @@ describe("confirmed authors array", () => {
       });
       expect(res.author.name).toBe("Unknown Author");
     }
+
+    // Split LiveBlogPosting with liveBlogUpdate on an untyped @id fragment keeps updates subordinate
+    const splitLiveBlogMain = parseHtml({
+      pageUrl: "https://news.example/live-1",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "LiveBlogPosting",
+            "@id": "#live",
+            url: "https://news.example/live-1",
+            headline: "Live 1",
+            author: { "@type": "Person", name: "Main Anchor", url: "https://news.example/authors/main-anchor" },
+          },
+          { "@id": "#live", liveBlogUpdate: [{ "@id": "#u1" }] },
+          {
+            "@type": "BlogPosting",
+            "@id": "#u1",
+            url: "https://news.example/live-1#update-1",
+            headline: "U1",
+            author: { "@type": "Person", name: "Alice Updater", url: "https://news.example/authors/alice" },
+          },
+        ],
+      }),
+    });
+    expect(splitLiveBlogMain.author.name).toBe("Main Anchor");
+
+    const splitLiveBlogSection = parseHtml({
+      pageUrl: "https://news.example/category/tech",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "LiveBlogPosting", "@id": "#live", url: "https://news.example/live-1", headline: "Live 1" },
+          { "@id": "#live", liveBlogUpdate: [{ "@id": "#u1" }] },
+          { "@id": "#u1", headline: "U1", author: { "@id": "#alice" } },
+          { "@type": "Person", "@id": "#alice", name: "Alice Updater", url: "https://news.example/category/tech" },
+        ],
+      }),
+    });
+    expect(splitLiveBlogSection.author.name).toBe("Unknown Author");
+
+    // Split NewsArticle with reviewedBy/editor on untyped fragments classifies listed roles cleanly in both directions
+    const splitArticleReviewer = parseHtml({
+      pageUrl: "https://example.com/authors/alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "NewsArticle", "@id": "#story", url: "https://example.com/story-1", headline: "S1" },
+          { "@id": "#story", reviewedBy: { "@id": "#rev" } },
+          { "@type": "Person", "@id": "#rev", name: "Dr. Bob Reviewer" },
+        ],
+      }),
+    });
+    expect(splitArticleReviewer.author.name).toBe("Unknown Author");
+
+    const splitArticleEditorProfile = parseHtml({
+      pageUrl: "https://example.com/authors/bob",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "NewsArticle", "@id": "#story", url: "https://example.com/story-1" },
+          { "@id": "#story", headline: "S1", editor: { "@id": "#bob" } },
+          { "@type": "Person", "@id": "#bob", name: "Bob Editor", url: "https://example.com/authors/bob" },
+        ],
+      }),
+    });
+    expect(splitArticleEditorProfile.author.name).toBe("Bob Editor");
+
+    // Publisher-matching guard handles split articles, normalized/synthesized names, and deduplicates issues across articles
+    const splitArticlePubMatch = parseHtml({
+      pageUrl: "https://example.com/authors/daily-news",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            "@id": "#a1",
+            url: "https://example.com/s1",
+            headline: "S1",
+            publisher: { "@type": "Organization", name: "Daily News" },
+          },
+          { "@id": "#a1", author: { "@id": "#p" } },
+          { "@type": "Person", "@id": "#p", name: "Daily News", url: "https://example.com/authors/daily-news" },
+        ],
+      }),
+    });
+    expect(splitArticlePubMatch.author.name).toBe("Unknown Author");
+    expect(splitArticlePubMatch.issues).toHaveLength(1);
+
+    for (const [pubName, person] of [
+      [
+        "Daily News",
+        { "@type": "Person", "@id": "#p", name: "By Daily News", url: "https://example.com/authors/daily-news" },
+      ],
+      [
+        "Daily News",
+        { "@type": "Person", "@id": "#p", name: "<b>Daily News</b>", url: "https://example.com/authors/daily-news" },
+      ],
+      [
+        "Daily News",
+        {
+          "@type": "Person",
+          "@id": "#p",
+          givenName: "Daily",
+          familyName: "News",
+          url: "https://example.com/authors/daily-news",
+        },
+      ],
+      [
+        "Daily &amp; News",
+        { "@type": "Person", "@id": "#p", name: "Daily & News", url: "https://example.com/authors/daily-news" },
+      ],
+    ] as const) {
+      const normalizedPubMatch = parseHtml({
+        pageUrl: "https://example.com/authors/daily-news",
+        html: ld({
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "NewsArticle",
+              url: "https://example.com/s1",
+              headline: "S1",
+              publisher: { "@type": "Organization", name: pubName },
+              author: { "@id": "#p" },
+            },
+            person,
+          ],
+        }),
+      });
+      expect(normalizedPubMatch.author.name).toBe("Unknown Author");
+      expect(normalizedPubMatch.issues).toHaveLength(1);
+    }
+
+    const dedupPubIssues = parseHtml({
+      pageUrl: "https://example.com/authors/daily-news",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/s1",
+            headline: "S1",
+            publisher: { "@type": "Organization", name: "Daily News" },
+            author: { "@id": "#p" },
+          },
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/s2",
+            headline: "S2",
+            publisher: { "@type": "Organization", name: "Daily News" },
+            author: { "@id": "#p" },
+          },
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/s3",
+            headline: "S3",
+            publisher: { "@type": "Organization", name: "Daily News" },
+            author: { "@id": "#p" },
+          },
+          { "@type": "Person", "@id": "#p", name: "Daily News", url: "https://example.com/authors/daily-news" },
+        ],
+      }),
+    });
+    expect(dedupPubIssues.author.name).toBe("Unknown Author");
+    expect(dedupPubIssues.issues).toHaveLength(1);
+
+    // Subordinate ProfilePage inside liveBlogUpdate does not set hasProfilePage or suppress current NewsArticle
+    const subordinateProfilePage = parseHtml({
+      pageUrl: "https://example.com/authors/alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "LiveBlogPosting",
+            url: "https://example.com/live-1",
+            headline: "Live",
+            liveBlogUpdate: [
+              {
+                "@type": "BlogPosting",
+                headline: "U1",
+                mainEntityOfPage: { "@type": "ProfilePage", mainEntity: { "@type": "Person", name: "Bob Live" } },
+              },
+            ],
+          },
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/authors/alice",
+            headline: "Bio",
+            author: { "@type": "Person", name: "Alice Real", url: "https://example.com/authors/alice" },
+          },
+        ],
+      }),
+    });
+    expect(subordinateProfilePage.author.name).toBe("Alice Real");
   });
 });
