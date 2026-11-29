@@ -5101,5 +5101,94 @@ describe("confirmed authors array", () => {
       }),
     });
     expect(listedWebPageStringMainEntityArticle.author.name).toBe("Unknown Author");
+
+    // Current-page WebPage referenced by an ItemList preserves its root NewsArticle mainEntity (string or object ref)
+    for (const mainEntity of ["#story", { "@id": "#story" }] as const) {
+      const res = parseHtml({
+        pageUrl: "https://example.com/news/story-1",
+        html: ld({
+          "@context": "https://schema.org",
+          "@graph": [
+            { "@type": "WebPage", "@id": "#page", url: "https://example.com/news/story-1", mainEntity },
+            {
+              "@type": "NewsArticle",
+              "@id": "#story",
+              headline: "Current Story",
+              author: { "@type": "Person", name: "Alice Current" },
+            },
+            { "@type": "ItemList", itemListElement: [{ "@type": "ListItem", position: 1, item: { "@id": "#page" } }] },
+          ],
+        }),
+      });
+      expect(res.author.name).toBe("Alice Current");
+    }
+
+    // Fragmentless @id matching pageUrl preserves current-page ProfilePage and WebPage even when also referenced by an ItemList
+    for (const pageType of ["ProfilePage", "WebPage"] as const) {
+      const res = parseHtml({
+        pageUrl: "https://example.com/authors/alice",
+        html: ld({
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": pageType,
+              "@id": "https://example.com/authors/alice",
+              mainEntity: { "@type": "Person", name: "Alice Current" },
+            },
+            {
+              "@type": "ItemList",
+              itemListElement: [
+                { "@type": "ListItem", position: 1, item: { "@id": "https://example.com/authors/alice" } },
+              ],
+            },
+          ],
+        }),
+      });
+      expect(res.author.name).toBe("Alice Current");
+    }
+
+    // ItemList non-article string author links, external non-article authors, and multi-hop string mainEntity chains stay isolated
+    for (const graph of [
+      [
+        {
+          "@type": "ItemList",
+          itemListElement: [{ "@type": "ListItem", position: 1, item: { "@id": "#listed-vid" } }],
+        },
+        { "@type": "VideoObject", "@id": "#listed-vid", name: "Clip", author: "#bob" },
+        { "@type": "Person", "@id": "#bob", name: "Bob Listed" },
+      ],
+      [
+        { "@type": "VideoObject", url: "https://example.com/videos/clip-1", name: "Clip", author: { "@id": "#bob" } },
+        { "@type": "Person", "@id": "#bob", name: "Bob Listed" },
+      ],
+      [
+        { "@type": "ItemList", itemListElement: [{ "@type": "ListItem", position: 1, item: { "@id": "#listed-wp" } }] },
+        { "@type": "WebPage", "@id": "#listed-wp", mainEntity: "#listed-pp" },
+        { "@type": "ProfilePage", "@id": "#listed-pp", mainEntity: "#bob" },
+        { "@type": "Person", "@id": "#bob", name: "Bob Listed" },
+      ],
+      [
+        { "@type": "ItemList", itemListElement: [{ "@type": "ListItem", position: 1, item: { "@id": "#listed-wp" } }] },
+        { "@type": "WebPage", "@id": "#listed-wp", mainEntity: "#listed-pp" },
+        { "@type": "WebPage", "@id": "#listed-pp", mainEntity: "#listed-art" },
+        {
+          "@type": "NewsArticle",
+          "@id": "#listed-art",
+          headline: "Listed Story",
+          author: { "@type": "Person", name: "Bob Listed" },
+        },
+      ],
+      [
+        { "@type": "ItemList", itemListElement: [{ "@type": "ListItem", position: 1, item: { "@id": "#listed-wp" } }] },
+        { "@type": "WebPage", "@id": "#listed-wp", mainEntity: "#bob" },
+        { "@type": "Person", "@id": "#bob", name: "Bob Listed", url: "https://example.com/section/news" },
+      ],
+    ]) {
+      const res = parseHtml({
+        pageUrl: "https://example.com/section/news",
+        html: ld({ "@context": "https://schema.org", "@graph": graph }),
+      });
+      expect(res.author.name).toBe("Unknown Author");
+    }
   });
 });
