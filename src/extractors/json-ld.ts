@@ -29,6 +29,7 @@ type IndexedEntity = {
 };
 type PersonUrlInfo = {
   sharedUrls: string[];
+  allClaimedUrls: string[];
   hasAnyUrl: boolean;
 };
 const MAX_ENTITIES = 20_000;
@@ -492,11 +493,12 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
   const personUrlInfoFor = (entity: Entity, path: string, allowPageUrl = false): PersonUrlInfo => {
     const rawId = text(entity["@id"]);
     const id = rawId ? resolveId(rawId, context, scriptPathOf(path)) : undefined;
-    if (!id) return { sharedUrls: [], hasAnyUrl: false };
+    if (!id) return { sharedUrls: [], allClaimedUrls: [], hasAnyUrl: false };
     const cacheKey = `${id}\0${allowPageUrl ? 1 : 0}`;
     const cached = personUrlInfoCache.get(cacheKey);
     if (cached) return cached;
     const urls = new Map<string, string>();
+    const allUrls = new Map<string, string>();
     let hasAnyUrl = false;
     for (const ref of references.get(id) ?? []) {
       if (!isRelatedPerson(ref)) continue;
@@ -509,9 +511,11 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         if (!existing || (hasUrlFragment(existing) && (!hasUrlFragment(url) || url < existing))) {
           urls.set(key, url);
         }
+        const exactKey = comparableHttpUrl(url, { preserveFragment: true }) ?? url;
+        if (!allUrls.has(exactKey)) allUrls.set(exactKey, url);
       }
     }
-    const info: PersonUrlInfo = { sharedUrls: [...urls.values()], hasAnyUrl };
+    const info: PersonUrlInfo = { sharedUrls: [...urls.values()], allClaimedUrls: [...allUrls.values()], hasAnyUrl };
     personUrlInfoCache.set(cacheKey, info);
     return info;
   };
@@ -685,68 +689,14 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         if (fragUrl) directItemUrls.push(fragUrl);
         else hasUnparsedDirectUrl = true;
       }
-      const rawMainList = Array.isArray(frag.value.mainEntityOfPage)
-        ? frag.value.mainEntityOfPage.slice(0, MAX_ARRAY_ITEMS)
-        : frag.value.mainEntityOfPage !== undefined && frag.value.mainEntityOfPage !== null
-          ? [frag.value.mainEntityOfPage]
-          : [];
-      for (const rawMain of rawMainList) {
-        if (typeof rawMain === "string") {
-          const trimmed = rawMain.trim();
-          if (!trimmed) continue;
-          const refUrls: string[] = [];
-          const refId = resolveId(trimmed, context, scriptPathOf(frag.path));
-          if (refId) {
-            for (const ref of resolveReferences(refId)) {
-              const refUrl = httpUrl(ref.value.url, context.baseUrl);
-              if (refUrl && !refUrls.includes(refUrl)) refUrls.push(refUrl);
-            }
-          }
-          if (refUrls.length > 0) {
-            fallbackItemUrls.push(...refUrls);
-          } else if (!trimmed.startsWith("#") && !/^(?:urn:|tag:|did:|doi:|_:)/i.test(trimmed)) {
-            const direct = httpIdUrl(trimmed, context.baseUrl);
-            if (!direct) {
-              hasUnparsedFallbackUrl = true;
-            } else if (!hasUrlFragment(direct) || !isPageScopeUrl(direct, context)) {
-              fallbackItemUrls.push(direct);
-            }
-          }
-        } else if (isRecord(rawMain)) {
-          const mainUrls: string[] = [];
-          const rawMainUrl =
-            rawMain.url === null || (typeof rawMain.url === "string" && rawMain.url.trim() === "")
-              ? undefined
-              : rawMain.url;
-          const directUrl = httpUrl(rawMainUrl, context.baseUrl);
-          if (directUrl) mainUrls.push(directUrl);
-          const rawRefId = text(rawMain["@id"]);
-          const trimmedRefId = rawRefId?.trim();
-          const refId = trimmedRefId ? resolveId(trimmedRefId, context, scriptPathOf(frag.path)) : undefined;
-          if (refId) {
-            for (const ref of resolveReferences(refId)) {
-              const refUrl = httpUrl(ref.value.url, context.baseUrl);
-              if (refUrl && !mainUrls.includes(refUrl)) mainUrls.push(refUrl);
-            }
-          }
-          if (mainUrls.length > 0) {
-            fallbackItemUrls.push(...mainUrls);
-          } else if (rawMainUrl !== undefined) {
-            hasUnparsedFallbackUrl = true;
-          } else if (
-            trimmedRefId &&
-            !trimmedRefId.startsWith("#") &&
-            !/^(?:urn:|tag:|did:|doi:|_:)/i.test(trimmedRefId)
-          ) {
-            const directIdUrl = httpIdUrl(trimmedRefId, context.baseUrl);
-            if (!directIdUrl) {
-              hasUnparsedFallbackUrl = true;
-            } else if (!hasUrlFragment(directIdUrl) || !isPageScopeUrl(directIdUrl, context)) {
-              fallbackItemUrls.push(directIdUrl);
-            }
-          }
-        }
-      }
+      const resolvedMain = resolveMainEntityOfPageUrls(
+        frag.value.mainEntityOfPage,
+        frag.path,
+        context,
+        resolveReferences,
+      );
+      if (resolvedMain.hasUnparsed) hasUnparsedFallbackUrl = true;
+      for (const mainUrl of resolvedMain.urls) fallbackItemUrls.push(mainUrl);
       const fragIdUrl = httpIdUrl(frag.value["@id"], context.baseUrl);
       if (fragIdUrl) itemIdUrls.push(fragIdUrl);
     }
@@ -1322,6 +1272,124 @@ function isArticleType(types: Set<string>): boolean {
   return false;
 }
 
+function resolveMainEntityOfPageUrls(
+  rawMain: unknown,
+  path: string,
+  context: PageContext,
+  resolveReferences: (id: string, local?: IndexedEntity) => IndexedEntity[],
+): { explicit: boolean; hasUnparsed: boolean; urls: string[]; field?: string } {
+  if (rawMain === undefined || rawMain === null) {
+    return { explicit: false, hasUnparsed: false, urls: [] };
+  }
+  const rawMainItems = Array.isArray(rawMain) ? rawMain.slice(0, MAX_ARRAY_ITEMS) : [rawMain];
+  const urls: string[] = [];
+  let field: string | undefined;
+  let explicit = false;
+  let hasUnparsed = false;
+  for (const item of rawMainItems) {
+    if (typeof item === "string") {
+      const trimmed = item.trim();
+      if (!trimmed) continue;
+      const itemUrls: string[] = [];
+      let refHasUnparsedUrl = false;
+      const refId = resolveId(trimmed, context, scriptPathOf(path));
+      if (refId) {
+        for (const ref of resolveReferences(refId)) {
+          if (hasExplicitUrlValue(ref.value.url)) {
+            const refUrl = httpUrl(ref.value.url, context.baseUrl);
+            if (refUrl) {
+              if (!itemUrls.includes(refUrl)) itemUrls.push(refUrl);
+            } else {
+              refHasUnparsedUrl = true;
+            }
+          }
+        }
+      }
+      if (refHasUnparsedUrl) {
+        explicit = true;
+        hasUnparsed = true;
+      }
+      if (itemUrls.length === 0 && !refHasUnparsedUrl) {
+        if (trimmed.startsWith("#") || /^(?:urn:|tag:|did:|doi:|_:)/i.test(trimmed)) continue;
+        const direct = httpIdUrl(trimmed, context.baseUrl);
+        if (direct && hasUrlFragment(direct) && isPageScopeUrl(direct, context)) continue;
+        explicit = true;
+        if (direct) itemUrls.push(direct);
+        else hasUnparsed = true;
+      } else if (itemUrls.length > 0) {
+        explicit = true;
+      }
+      if (!field && itemUrls.length > 0) field = "mainEntityOfPage";
+      for (const u of itemUrls) {
+        if (!urls.includes(u)) urls.push(u);
+      }
+    } else if (isRecord(item)) {
+      const itemUrls: string[] = [];
+      const rawItemUrl =
+        item.url === null || (typeof item.url === "string" && item.url.trim() === "") ? undefined : item.url;
+      let itemHasUnparsed = false;
+      if (rawItemUrl !== undefined) {
+        const directUrl = httpUrl(rawItemUrl, context.baseUrl);
+        if (directUrl) itemUrls.push(directUrl);
+        else itemHasUnparsed = true;
+      }
+      const rawRefId = text(item["@id"]);
+      const trimmedRefId = rawRefId?.trim();
+      const refId = trimmedRefId ? resolveId(trimmedRefId, context, scriptPathOf(path)) : undefined;
+      if (refId) {
+        for (const ref of resolveReferences(refId)) {
+          if (hasExplicitUrlValue(ref.value.url)) {
+            const refUrl = httpUrl(ref.value.url, context.baseUrl);
+            if (refUrl) {
+              if (!itemUrls.includes(refUrl)) itemUrls.push(refUrl);
+            } else {
+              itemHasUnparsed = true;
+            }
+          }
+        }
+      }
+      if (itemHasUnparsed) {
+        explicit = true;
+        hasUnparsed = true;
+      }
+      const directIdUrl =
+        itemUrls.length === 0 &&
+        !itemHasUnparsed &&
+        trimmedRefId &&
+        !trimmedRefId.startsWith("#") &&
+        !/^(?:urn:|tag:|did:|doi:|_:)/i.test(trimmedRefId)
+          ? httpIdUrl(trimmedRefId, context.baseUrl)
+          : undefined;
+      const isSamePageFragmentRef =
+        !!directIdUrl && hasUrlFragment(directIdUrl) && isPageScopeUrl(directIdUrl, context);
+      const isNonHttpOrFragmentRef =
+        trimmedRefId !== undefined &&
+        (trimmedRefId.startsWith("#") || /^(?:urn:|tag:|did:|doi:|_:)/i.test(trimmedRefId) || isSamePageFragmentRef);
+      if (itemUrls.length === 0 && !itemHasUnparsed && directIdUrl && !isSamePageFragmentRef) {
+        itemUrls.push(directIdUrl);
+      }
+      if (itemUrls.length > 0 || rawItemUrl !== undefined || (trimmedRefId && !isNonHttpOrFragmentRef)) {
+        explicit = true;
+        if (itemUrls.length === 0 && trimmedRefId && !isNonHttpOrFragmentRef && !directIdUrl) {
+          hasUnparsed = true;
+        }
+      }
+      if (!field && itemUrls.length > 0) {
+        field = rawItemUrl ? "mainEntityOfPage.url" : item["@id"] ? "mainEntityOfPage.@id" : "mainEntityOfPage";
+      }
+      for (const u of itemUrls) {
+        if (!urls.includes(u)) urls.push(u);
+      }
+    } else if (item !== undefined && item !== null) {
+      explicit = true;
+      hasUnparsed = true;
+    }
+  }
+  return explicit
+    ? { explicit: true, hasUnparsed, urls: hasUnparsed ? [] : urls, field: field ?? "mainEntityOfPage" }
+    : { explicit: false, hasUnparsed: false, urls: [] };
+}
+
 function resolveArticleUrls(
   entity: Entity,
   path: string,
@@ -1333,83 +1401,10 @@ function resolveArticleUrls(
     const direct = typeof rawEntityUrl === "string" ? httpUrl(rawEntityUrl, context.baseUrl) : undefined;
     return { explicit: true, urls: direct ? [direct] : [], field: "url" };
   }
-  const rawMain = entity.mainEntityOfPage;
-  if (rawMain === undefined || rawMain === null) {
-    return { explicit: false, urls: [] };
-  }
-  const rawMainItems = Array.isArray(rawMain) ? rawMain.slice(0, MAX_ARRAY_ITEMS) : [rawMain];
-  const urls: string[] = [];
-  let field: string | undefined;
-  let explicit = false;
-  for (const item of rawMainItems) {
-    if (typeof item === "string") {
-      const trimmed = item.trim();
-      if (!trimmed) continue;
-      const itemUrls: string[] = [];
-      const refId = resolveId(trimmed, context, scriptPathOf(path));
-      if (refId) {
-        for (const ref of resolveReferences(refId)) {
-          const refUrl = httpUrl(ref.value.url, context.baseUrl);
-          if (refUrl && !itemUrls.includes(refUrl)) itemUrls.push(refUrl);
-        }
-      }
-      if (itemUrls.length === 0) {
-        if (trimmed.startsWith("#") || /^(?:urn:|tag:|did:|doi:|_:)/i.test(trimmed)) continue;
-        const direct = httpIdUrl(trimmed, context.baseUrl);
-        if (direct && hasUrlFragment(direct) && isPageScopeUrl(direct, context)) continue;
-        explicit = true;
-        if (direct) itemUrls.push(direct);
-      } else {
-        explicit = true;
-      }
-      if (!field && itemUrls.length > 0) field = "mainEntityOfPage";
-      for (const u of itemUrls) {
-        if (!urls.includes(u)) urls.push(u);
-      }
-    } else if (isRecord(item)) {
-      const itemUrls: string[] = [];
-      const rawItemUrl =
-        item.url === null || (typeof item.url === "string" && item.url.trim() === "") ? undefined : item.url;
-      const directUrl = httpUrl(rawItemUrl, context.baseUrl);
-      if (directUrl) itemUrls.push(directUrl);
-      const rawRefId = text(item["@id"]);
-      const trimmedRefId = rawRefId?.trim();
-      const refId = trimmedRefId ? resolveId(trimmedRefId, context, scriptPathOf(path)) : undefined;
-      if (refId) {
-        for (const ref of resolveReferences(refId)) {
-          const refUrl = httpUrl(ref.value.url, context.baseUrl);
-          if (refUrl && !itemUrls.includes(refUrl)) itemUrls.push(refUrl);
-        }
-      }
-      const directIdUrl =
-        itemUrls.length === 0 &&
-        trimmedRefId &&
-        !trimmedRefId.startsWith("#") &&
-        !/^(?:urn:|tag:|did:|doi:|_:)/i.test(trimmedRefId)
-          ? httpIdUrl(trimmedRefId, context.baseUrl)
-          : undefined;
-      const isSamePageFragmentRef =
-        !!directIdUrl && hasUrlFragment(directIdUrl) && isPageScopeUrl(directIdUrl, context);
-      const isNonHttpOrFragmentRef =
-        trimmedRefId !== undefined &&
-        (trimmedRefId.startsWith("#") || /^(?:urn:|tag:|did:|doi:|_:)/i.test(trimmedRefId) || isSamePageFragmentRef);
-      if (itemUrls.length === 0 && directIdUrl && !isSamePageFragmentRef) {
-        itemUrls.push(directIdUrl);
-      }
-      if (itemUrls.length > 0 || rawItemUrl !== undefined || (trimmedRefId && !isNonHttpOrFragmentRef)) {
-        explicit = true;
-      }
-      if (!field && itemUrls.length > 0) {
-        field = rawItemUrl ? "mainEntityOfPage.url" : item["@id"] ? "mainEntityOfPage.@id" : "mainEntityOfPage";
-      }
-      for (const u of itemUrls) {
-        if (!urls.includes(u)) urls.push(u);
-      }
-    } else if (item !== undefined && item !== null) {
-      explicit = true;
-    }
-  }
-  return explicit ? { explicit: true, urls, field: field ?? "mainEntityOfPage" } : { explicit: false, urls: [] };
+  const resolved = resolveMainEntityOfPageUrls(entity.mainEntityOfPage, path, context, resolveReferences);
+  return resolved.explicit
+    ? { explicit: true, urls: resolved.urls, field: resolved.field }
+    : { explicit: false, urls: [] };
 }
 
 function isCurrentArticle(
@@ -1426,6 +1421,7 @@ function isCurrentArticle(
   let explicit = false;
   let hasExplicitDirectUrl = false;
   let hasUnparsedDirectUrl = false;
+  let hasUnparsedFallbackUrl = false;
   const directUrls: string[] = [];
   const fallbackUrls: string[] = [];
   for (const fragment of candidates) {
@@ -1434,13 +1430,21 @@ function isCurrentArticle(
     if (resolved.field === "url") {
       hasExplicitDirectUrl = true;
       if (resolved.urls.length === 0) hasUnparsedDirectUrl = true;
+    } else if (resolved.explicit && resolved.urls.length === 0) {
+      hasUnparsedFallbackUrl = true;
     }
     const target = resolved.field === "url" ? directUrls : fallbackUrls;
     for (const url of resolved.urls) {
       if (!target.includes(url)) target.push(url);
     }
   }
-  const urls = hasExplicitDirectUrl ? (hasUnparsedDirectUrl ? [] : directUrls) : fallbackUrls;
+  const urls = hasExplicitDirectUrl
+    ? hasUnparsedDirectUrl
+      ? []
+      : directUrls
+    : hasUnparsedFallbackUrl
+      ? []
+      : fallbackUrls;
   if (isAuthorProfileUrl(context.pageUrl)) {
     if (hasProfilePage || matchesPublisherOnProfile || !explicit) return false;
     return urls.some((candidate) => isPageScopeUrl(candidate, context));
@@ -1506,7 +1510,7 @@ function personCandidate(
   primary: boolean,
   scope: ValueEvidence["scope"],
   sourcePaths?: Record<string, string>,
-  urlInfo: PersonUrlInfo = { sharedUrls: [], hasAnyUrl: false },
+  urlInfo: PersonUrlInfo = { sharedUrls: [], allClaimedUrls: [], hasAnyUrl: false },
 ): AuthorCandidate | undefined {
   const profile: Partial<AuthorProfile> = {};
   const evidence: AuthorCandidate["evidence"] = {};
@@ -1572,7 +1576,7 @@ function personCandidate(
   if (socials.length) put("socials", socials, sourcePath("sameAs", `${path}.sameAs`));
   if (Object.keys(profile).length === 0) return undefined;
   const explicitUrl = httpUrl(entity.url, context.baseUrl);
-  const { sharedUrls, hasAnyUrl } = urlInfo;
+  const { sharedUrls, allClaimedUrls, hasAnyUrl } = urlInfo;
   const idUrl = httpIdUrl(entity["@id"], context.baseUrl);
   const rawId = text(entity["@id"]);
   const nonHttpId =
@@ -1603,7 +1607,7 @@ function personCandidate(
       ? fallbackUrl
       : explicitUrl
     : (fallbackUrl ?? idProfileFallback);
-  const claimedProfileIdentities = sharedUrls.length > 1 ? sharedUrls : undefined;
+  const claimedProfileIdentities = allClaimedUrls.length > 1 ? allClaimedUrls : undefined;
   return {
     profile,
     identity,

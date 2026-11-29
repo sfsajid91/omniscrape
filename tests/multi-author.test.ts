@@ -5674,5 +5674,133 @@ describe("confirmed authors array", () => {
       });
       expect(res.authors).toEqual([]);
     }
+
+    // Unparsed mainEntityOfPage URLs (referenced, mixed, split, or nested array) are rejected across NewsArticle and CreativeWork
+    for (const graph of [
+      [
+        { "@type": "WebPage", "@id": "#other-page", url: ["https://example.com/stories/other"] },
+        {
+          "@type": "NewsArticle",
+          mainEntityOfPage: { "@id": "#other-page" },
+          headline: "Other",
+          author: { "@type": "Person", name: "Bob Other" },
+        },
+      ],
+      [
+        { "@type": "WebPage", "@id": "#other-page", url: ["https://example.com/other-work"] },
+        { "@type": "CreativeWork", mainEntityOfPage: "#other-page", author: { "@id": "#bob" } },
+        { "@type": "Person", "@id": "#bob", name: "Bob Other" },
+      ],
+      [
+        { "@type": "WebPage", "@id": "#wp", url: "https://example.com/stories/story-1" },
+        {
+          "@type": "NewsArticle",
+          mainEntityOfPage: { "@id": "#wp", url: ["https://example.com/stories/other"] },
+          headline: "Other",
+          author: { "@type": "Person", name: "Bob Other" },
+        },
+      ],
+      [
+        {
+          "@type": "NewsArticle",
+          "@id": "#art",
+          mainEntityOfPage: "https://example.com/stories/story-1",
+          headline: "Other",
+          author: { "@type": "Person", name: "Bob Other" },
+        },
+        { "@id": "#art", mainEntityOfPage: { url: ["https://example.com/stories/other"] } },
+      ],
+      [
+        { "@type": "CreativeWork", mainEntityOfPage: [["https://example.com/other-work"]], author: { "@id": "#bob" } },
+        { "@type": "Person", "@id": "#bob", name: "Bob Other" },
+      ],
+    ]) {
+      const res = parseHtml({
+        pageUrl: "https://example.com/stories/story-1",
+        html: ld({ "@context": "https://schema.org", "@graph": graph }),
+      });
+      expect(res.author.name).toBe("Unknown Author");
+    }
+
+    // Split Person claiming multiple #fragment URLs on the same base path still collides with co-authors claiming any of those fragments
+    const splitPersonCollidingFragmentCoAuthor = parseHtml({
+      pageUrl: "https://example.com/stories/story-1",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/stories/story-1",
+            headline: "Joint Report",
+            author: [{ "@id": "#a1" }, { "@id": "#a2" }],
+          },
+          { "@type": "Person", "@id": "#a1", name: "Alice Smith", url: "https://example.com/authors/shared#alice" },
+          { "@type": "Person", "@id": "#a1", url: "https://example.com/authors/shared#bob" },
+          { "@type": "Person", "@id": "#a2", name: "Bob Jones", url: "https://example.com/authors/shared#bob" },
+        ],
+      }),
+    });
+    expect(splitPersonCollidingFragmentCoAuthor.authors).toEqual([]);
+
+    // Fragmentless HTTP @ids with view/pagination params still trigger co-author conflict checks without self-colliding
+    const paginatedIdCoAuthorConflict = parseHtml({
+      pageUrl: "https://example.com/stories/story-1",
+      html: ld({
+        "@context": "https://schema.org",
+        "@type": "NewsArticle",
+        url: "https://example.com/stories/story-1",
+        headline: "Joint Report",
+        author: [
+          {
+            "@type": "Person",
+            "@id": "https://example.com/authors/shared?page=2",
+            name: "Alice Smith",
+            url: "https://example.com/authors/alice",
+          },
+          { "@type": "Person", "@id": "#a2", name: "Bob Jones", url: "https://example.com/authors/shared" },
+        ],
+      }),
+    });
+    expect(paginatedIdCoAuthorConflict.authors).toEqual([]);
+
+    const paginatedIdSameNameFragmentConflict = parseHtml({
+      pageUrl: "https://example.com/stories/story-1",
+      html: ld({
+        "@context": "https://schema.org",
+        "@type": "NewsArticle",
+        url: "https://example.com/stories/story-1",
+        headline: "Joint Report",
+        author: [
+          { "@type": "Person", "@id": "https://example.com/authors/alice?page=2", name: "Alice Smith" },
+          {
+            "@type": "Person",
+            "@id": "https://example.com/authors/alice#a2",
+            name: "Alice Smith",
+            url: "https://example.com/authors/other",
+          },
+        ],
+      }),
+    });
+    expect(paginatedIdSameNameFragmentConflict.authors).toEqual([]);
+
+    const paginatedIdNoSelfConflict = parseHtml({
+      pageUrl: "https://example.com/stories/story-1",
+      html: ld({
+        "@context": "https://schema.org",
+        "@type": "NewsArticle",
+        url: "https://example.com/stories/story-1",
+        headline: "Joint Report",
+        author: [
+          {
+            "@type": "Person",
+            "@id": "https://example.com/authors/alice?page=2",
+            name: "Alice Smith",
+            url: "https://example.com/authors/alice",
+          },
+          { "@type": "Person", "@id": "#bob", name: "Bob Jones", url: "https://example.com/authors/bob" },
+        ],
+      }),
+    });
+    expect(paginatedIdNoSelfConflict.authors.map((a) => a.name)).toEqual(["Alice Smith", "Bob Jones"]);
   });
 });

@@ -987,9 +987,18 @@ function resolveAuthors(
     for (const member of members) {
       const id = candidateIdentity(member);
       if (id) {
-        if (seenIds.has(id)) return true;
+        const normalizedId =
+          member.identityKind === "jsonld-id" && /^https?:\/\//i.test(id) && !id.includes("#")
+            ? (comparableProfileUrl(id) ?? id)
+            : id;
+        if (seenIds.has(id) || (normalizedId !== id && seenIds.has(normalizedId))) return true;
         seenIds.add(id);
-        if (member.profile.name) seenNamedIds.add(`${id}\0${normalizeName(member.profile.name)}`);
+        seenIds.add(normalizedId);
+        if (member.profile.name) {
+          const nameKey = normalizeName(member.profile.name);
+          seenNamedIds.add(`${id}\0${nameKey}`);
+          if (normalizedId !== id) seenNamedIds.add(`${normalizedId}\0${nameKey}`);
+        }
       }
       const cms = matches.cmsId(member);
       if (cms) {
@@ -1003,12 +1012,16 @@ function resolveAuthors(
     const urlSlugClaims = new Set<string>();
     for (const member of members) {
       const id = candidateIdentity(member);
+      const normalizedMemberId =
+        member.identityKind === "jsonld-id" && id && /^https?:\/\//i.test(id) && !id.includes("#")
+          ? (comparableProfileUrl(id) ?? id)
+          : id;
       const name = member.profile.name ? normalizeName(member.profile.name) : undefined;
       const allowPageUrl = member.evidence.name?.scope === "profile" || isAuthorProfileUrl(context.pageUrl);
       const claimedUrls = matches.claimedUrls(member);
       let hasIndividualClaimedUrl = false;
       for (const url of claimedUrls) {
-        if (url !== id && seenIds.has(url)) return true;
+        if (url !== id && url !== normalizedMemberId && seenIds.has(url)) return true;
         if (isIndividualProfileUrl(url, context, allowPageUrl)) {
           hasIndividualClaimedUrl = true;
           const exactUrls = new Set<string>();
@@ -1037,7 +1050,7 @@ function resolveAuthors(
         const base = comparableProfileUrl(id);
         if (base && name && isIndividualProfileUrl(base, context, allowPageUrl)) {
           const claimKey = `${base}\0${name}`;
-          if (base !== id && seenNamedIds.has(claimKey)) return true;
+          if (base !== id && base !== normalizedMemberId && seenNamedIds.has(claimKey)) return true;
           if (!hasIndividualClaimedUrl) {
             if (seenProfileClaims.has(claimKey)) return true;
             seenProfileClaims.add(claimKey);
