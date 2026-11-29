@@ -319,6 +319,24 @@ function identityIndex(
         : candidate.profileIdentity && comparableHttpUrl(candidate.profileIdentity);
     if (profile) component.urls.add(profile);
   });
+  const resolvedGraphProfile = (graph: AuthorCandidate, graphId: string): string | undefined => {
+    const direct = graphProfileUrl(graph, graphId);
+    if (direct) return direct;
+    const claimed = graphProfiles.get(graphId);
+    return claimed?.size === 1 ? claimed.values().next().value : undefined;
+  };
+  const contestedComponents = new Set<number>();
+  for (const [key, component] of components) {
+    if (
+      component.graphs.size > 1 ||
+      component.urls.size > 1 ||
+      component.cms.size > 1 ||
+      [...component.urls].some((url) => (profileGraphs.get(url)?.size ?? 0) > 1) ||
+      [...component.graphs].some((graphId) => (graphProfiles.get(graphId)?.size ?? 0) > 1)
+    ) {
+      contestedComponents.add(key);
+    }
+  }
   const signature = (candidate: AuthorCandidate) =>
     JSON.stringify([
       cachedId(candidate),
@@ -353,8 +371,8 @@ function identityIndex(
       )
         return false;
       if (component && component.urls.size > 1 && a.identityKind === "jsonld-id") {
-        const leftProfile = graphProfileUrl(a, left);
-        const rightProfile = graphProfileUrl(b, right);
+        const leftProfile = resolvedGraphProfile(a, left);
+        const rightProfile = resolvedGraphProfile(b, right);
         return leftProfile === rightProfile;
       }
       return true;
@@ -363,7 +381,7 @@ function identityIndex(
       const graph = a.identityKind === "jsonld-id" ? a : b;
       const graphId = graph === a ? left : right;
       const otherId = graph === a ? right : left;
-      const graphProfile = graphProfileUrl(graph, graphId);
+      const graphProfile = resolvedGraphProfile(graph, graphId);
       if (graphProfile && graphProfile === otherId) {
         return (
           (profileGraphs.get(graphProfile)?.size ?? 0) <= 1 &&
@@ -374,8 +392,7 @@ function identityIndex(
     }
     const key = componentKey(a);
     if (key === undefined || key !== componentKey(b)) return false;
-    const component = components.get(key)!;
-    return component.graphs.size <= 1 && component.urls.size <= 1 && component.cms.size <= 1;
+    return !contestedComponents.has(key);
   };
 }
 

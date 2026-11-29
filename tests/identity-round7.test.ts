@@ -348,4 +348,87 @@ describe("identity component isolation", () => {
     });
     expect(result.authors).toHaveLength(1);
   });
+
+  test("does not bridge a contested JSON-LD profile URL to a CMS-ID hydration author", () => {
+    const page = "https://publisher.example/news/story";
+    const profileUrl = "https://publisher.example/authors/alice";
+    const result = parseHtml({
+      pageUrl: page,
+      html: `
+        <script id="static-page">${JSON.stringify({
+          qt: {
+            data: {
+              story: {
+                authors: [{ id: 10, slug: "alice", name: "Alice Reporter", bio: "Quintype bio" }],
+              },
+            },
+          },
+        })}</script>
+        <script type="application/ld+json">${JSON.stringify({
+          "@context": "https://schema.org",
+          "@graph": [
+            { "@type": "Person", "@id": profileUrl, name: "Alice Reporter", email: "one@example.org" },
+            {
+              "@type": "NewsArticle",
+              url: page,
+              headline: "Story",
+              author: {
+                "@type": "Person",
+                "@id": "#alice2",
+                url: profileUrl,
+                name: "Alice Reporter",
+                email: "two@example.org",
+              },
+            },
+          ],
+        })}</script>
+      `,
+    });
+    expect(result.author.name).toBe("Unknown Author");
+    expect(result.review.some((item) => item.author.email === "two@example.org" && item.author.id === 10)).toBe(false);
+    expect(result.review.some((item) => item.author.id === 10 && item.author.bio === "Quintype bio")).toBe(true);
+  });
+
+  test("preserves transitivity across split JSON-LD fragments sharing a normalized @id despite slug-colliding commenters", () => {
+    const page = "https://www.publisher.example/news/story";
+    const profileUrl = "https://publisher.example/authors/alice";
+    const result = parseHtml({
+      pageUrl: page,
+      html: `
+        <script id="static-page">${JSON.stringify({
+          qt: {
+            data: {
+              story: {
+                authors: [{ id: 10, slug: "alice", name: "Alice Reporter", url: profileUrl }],
+                comments: [{ author: { id: 901, slug: "alice", name: "Commenter Alice" } }],
+              },
+            },
+          },
+        })}</script>
+        <script type="application/ld+json">${JSON.stringify({
+          "@context": "https://schema.org",
+          "@type": "NewsArticle",
+          url: page,
+          headline: "Story",
+          author: { "@type": "Person", "@id": "#alice", name: "Alice Reporter", email: "alice@example.org" },
+        })}</script>
+        <script type="application/ld+json">${JSON.stringify({
+          "@context": "https://schema.org",
+          "@type": "Person",
+          "@id": "https://publisher.example/news/story#alice",
+          url: profileUrl,
+          name: "Alice Reporter",
+          jobTitle: "Reporter",
+        })}</script>
+      `,
+    });
+    expect(result.author).toMatchObject({
+      name: "Alice Reporter",
+      id: 10,
+      slug: "alice",
+      email: "alice@example.org",
+      designation: "Reporter",
+    });
+    expect(result.authors).toHaveLength(1);
+  });
 });
