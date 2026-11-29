@@ -387,4 +387,88 @@ describe("confirmed authors array", () => {
     });
     expect(result.authors[1]).toMatchObject({ name: "Bob Writer", id: 99 });
   });
+
+  test("does not promote contested JSON-LD profile URL collisions into co-authors", () => {
+    const pageUrl = "https://www.publisher.example/story";
+    const cms = (story: object) => `<script id="static-page">${JSON.stringify({ qt: { data: { story } } })}</script>`;
+    const ld = (obj: object) => `<script type="application/ld+json">${JSON.stringify(obj)}</script>`;
+
+    const contestedByComments = parseHtml({
+      pageUrl,
+      html:
+        ld({
+          "@type": "NewsArticle",
+          url: pageUrl,
+          author: [
+            {
+              "@type": "Person",
+              "@id": "#alice",
+              name: "Alice Reporter",
+              url: "/authors/alice",
+              email: "alice@example.org",
+            },
+            { "@type": "Person", name: "Alice Reporter", url: "/authors/alice", jobTitle: "Senior Reporter" },
+          ],
+        }) +
+        cms({
+          comments: [
+            { author: { id: 42, name: "Commenter One", url: "/authors/alice" } },
+            { author: { id: 99, name: "Commenter Two", url: "/authors/alice" } },
+          ],
+        }),
+    });
+    expect(contestedByComments.author.name).toBe("Unknown Author");
+    expect(contestedByComments.authors).toEqual([]);
+
+    const contestedByGraph = parseHtml({
+      pageUrl,
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            url: pageUrl,
+            author: [
+              {
+                "@type": "Person",
+                "@id": "#alice",
+                name: "Alice Reporter",
+                url: "/authors/alice",
+                email: "alice@example.org",
+              },
+              { "@type": "Person", name: "Alice Reporter", url: "/authors/alice", jobTitle: "Senior Reporter" },
+            ],
+          },
+          { "@type": "Person", "@id": "#other-alice", name: "Other Alice", url: "/authors/alice" },
+        ],
+      }),
+    });
+    expect(contestedByGraph.author.name).toBe("Unknown Author");
+    expect(contestedByGraph.authors).toEqual([]);
+
+    const fragmentlessAndFragment = parseHtml({
+      pageUrl,
+      html: ld({
+        "@type": "NewsArticle",
+        url: pageUrl,
+        author: [
+          {
+            "@type": "Person",
+            "@id": "https://www.publisher.example/authors/alice",
+            name: "Alice Reporter",
+            email: "one@example.org",
+          },
+          {
+            "@type": "Person",
+            "@id": "#alice-2",
+            name: "Alice Reporter",
+            url: "/authors/alice",
+            email: "two@example.org",
+          },
+        ],
+      }),
+    });
+    expect(fragmentlessAndFragment.author.name).toBe("Unknown Author");
+    expect(fragmentlessAndFragment.authors).toEqual([]);
+  });
 });

@@ -160,6 +160,7 @@ function slugOf(candidate: AuthorCandidate): string | undefined {
 
 type IdentityMatcher = ((a: AuthorCandidate, b: AuthorCandidate) => boolean) & {
   cmsId: (candidate: AuthorCandidate) => string | undefined;
+  profileUrl: (candidate: AuthorCandidate) => string | undefined;
 };
 
 // Build alias components once. A contested component keeps only exact identities:
@@ -427,6 +428,10 @@ function identityIndex(candidates: AuthorCandidate[], pageUrl: string): Identity
       const cms = cmsKey(candidate);
       return cms ? canonicalCms(cms) : undefined;
     },
+    profileUrl: (candidate: AuthorCandidate): string | undefined =>
+      candidate.identityKind === "jsonld-id"
+        ? graphProfileUrl(candidate, cachedId(candidate))
+        : candidate.profileIdentity && comparableHttpUrl(candidate.profileIdentity),
   });
 }
 
@@ -926,6 +931,11 @@ function resolveAuthors(
         if (seenCms.has(cms)) return true;
         seenCms.add(cms);
       }
+    }
+    for (const member of members) {
+      const id = candidateIdentity(member);
+      const profile = matches.profileUrl(member);
+      if (profile && profile !== id && seenIds.has(profile)) return true;
     }
     return false;
   };
