@@ -244,4 +244,74 @@ describe("confirmed authors array", () => {
     expect(result.author.name).toBe("Unknown Author");
     expect(result.authors).toEqual([]);
   });
+
+  test("deduplicates alias-matched JSON-LD @id and URL co-authors alone and with DOM", () => {
+    const ldAuthors = [
+      {
+        "@type": "Person",
+        "@id": "#alice",
+        name: "Alice Reporter",
+        url: "/journalists/alice",
+        email: "alice@example.org",
+      },
+      {
+        "@type": "Person",
+        name: "Alice Reporter",
+        url: "/journalists/alice",
+        jobTitle: "Senior Reporter",
+      },
+      { "@type": "Person", name: "Bob Writer", url: "/journalists/bob" },
+    ];
+
+    const alone = parseHtml({ html: article(ldAuthors), pageUrl: page });
+    expect(alone.authors).toHaveLength(2);
+    expect(alone.authors.map(({ name }) => name)).toEqual(["Alice Reporter", "Bob Writer"]);
+    expect(alone.authors[0]).toMatchObject({
+      name: "Alice Reporter",
+      email: "alice@example.org",
+      designation: "Senior Reporter",
+    });
+
+    const withDom = parseHtml({
+      html:
+        article(ldAuthors) +
+        `<div class="byline"><a href="/journalists/alice">Alice Reporter</a> and <a href="/journalists/bob">Bob Writer</a></div>`,
+      pageUrl: page,
+    });
+    expect(withDom.authors).toHaveLength(2);
+    expect(withDom.authors.map(({ name }) => name)).toEqual(["Alice Reporter", "Bob Writer"]);
+    expect(withDom.authors[0]).toMatchObject({
+      name: "Alice Reporter",
+      email: "alice@example.org",
+      designation: "Senior Reporter",
+    });
+  });
+
+  test("deduplicates CMS-bridged hydration co-authors and merges their fields", () => {
+    const payload = {
+      props: {
+        pageProps: {
+          story: {
+            authors: [
+              { id: " 42", slug: "alex", name: "Alex Smith", url: "/authors/alex", email: "alex@example.org" },
+              { id: "42 ", slug: "alex", name: "Alex Smith", jobTitle: "Reporter" },
+              { id: 99, slug: "bob", name: "Bob Writer", url: "/authors/bob" },
+            ],
+          },
+        },
+      },
+    };
+    const result = parseHtml({
+      html: `<script id="__NEXT_DATA__">${JSON.stringify(payload)}</script>`,
+      pageUrl: page,
+    });
+    expect(result.authors).toHaveLength(2);
+    expect(result.authors[0]).toMatchObject({
+      name: "Alex Smith",
+      id: "42",
+      email: "alex@example.org",
+      designation: "Reporter",
+    });
+    expect(result.authors[1]).toMatchObject({ name: "Bob Writer", id: 99 });
+  });
 });

@@ -42,4 +42,16 @@ describe("Nuxt reviver limits", () => {
     for (let i = 1; i <= 9; i++) graph.push({ next: i === 9 ? 1 : i + 1 });
     expect(parse(graph, { maxDecodeDepth: 5 }).issues.length).toBeGreaterThan(0);
   });
+
+  test("preserves rawHydration when a Nuxt 3 Map contains a null-prototype key", () => {
+    const graph = [{ meta: 1, author: 3 }, ["Map", 2, 3], ["null", "k", 4], { name: 5 }, "v", "Alice Map"];
+    const result = parseHtml({
+      html: `<script id="__NUXT_DATA__">${JSON.stringify(graph)}</script>`,
+      pageUrl: "https://example.com/author/alice",
+      includeRawHydration: true,
+    });
+    expect(result.author.name).toBe("Alice Map");
+    expect(result.rawHydration).toBeDefined();
+    expect(JSON.stringify(result.rawHydration)).toContain("Alice Map");
+  });
 });

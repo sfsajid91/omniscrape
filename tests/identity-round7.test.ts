@@ -113,4 +113,74 @@ describe("identity component isolation", () => {
     expect(numericResult.author.designation).toBe("Reporter");
     expect(numericResult.review).toEqual([]);
   });
+
+  test("keeps trailing-slash CMS IDs distinct from non-slash IDs without false conflicts", () => {
+    const result = parse(
+      cms({
+        authors: [
+          { id: " 42/ ", slug: "alex", name: "Alex Smith", email: "slash@example.org" },
+          { id: 42, slug: "alex", name: "Alex Smith", jobTitle: "Reporter" },
+        ],
+      }),
+    );
+    expect(result.author.name).toBe("Unknown Author");
+    expect(result.author.email).toBeUndefined();
+    expect(result.author.designation).toBeUndefined();
+    expect(result.review.some((item) => item.reason === "conflicting_value")).toBe(false);
+    expect(result.review.filter((item) => item.reason === "ambiguous_identity")).toHaveLength(2);
+  });
+
+  test("preserves CMS ID case sensitivity so distinct IDs do not merge or leak fields", () => {
+    const result = parse(
+      cms({
+        authors: [
+          { id: "AbC", slug: "alex", name: "Alex Smith", email: "upper@example.org" },
+          { id: "abc", slug: "alex", name: "Alex Smith", jobTitle: "Reporter" },
+        ],
+      }),
+    );
+    expect(result.author.name).toBe("Unknown Author");
+    expect(result.author.email).toBeUndefined();
+    expect(result.author.designation).toBeUndefined();
+    expect(result.review.some((item) => item.reason === "conflicting_value")).toBe(false);
+    const ambiguous = result.review.filter((item) => item.reason === "ambiguous_identity");
+    expect(ambiguous).toHaveLength(2);
+    expect(ambiguous.map((item) => [item.author.id, item.author.email, item.author.designation])).toEqual([
+      ["AbC", "upper@example.org", undefined],
+      ["abc", undefined, "Reporter"],
+    ]);
+  });
+
+  test("consolidates numeric and whitespace-padded equivalent IDs in review without duplicating author", () => {
+    const result = parse(
+      cms({
+        authors: [
+          { id: 42, slug: "alex", name: "Alex Smith", email: "alex@example.org" },
+          { id: " 42 ", slug: "alex", name: "Alex Smith", jobTitle: "Reporter" },
+          { id: 99, slug: "bob", name: "Bob Writer", url: "/authors/bob" },
+        ],
+      }),
+    );
+    expect(result.author.name).toBe("Unknown Author");
+    const alexReview = result.review.filter((item) => item.author.name === "Alex Smith");
+    expect(alexReview).toHaveLength(1);
+    expect(alexReview[0]!.author).toMatchObject({
+      name: "Alex Smith",
+      id: 42,
+      email: "alex@example.org",
+      designation: "Reporter",
+    });
+    expect(alexReview[0]!.provenance.filter((item) => item.field === "author.id")).toHaveLength(2);
+    expect(result.review.filter((item) => item.author.name === "Bob Writer")).toHaveLength(1);
+  });
+
+  test("bridges colon-containing CMS IDs without misparsing a numeric prefix as a port", () => {
+    const result = parse(
+      cms({
+        authors: [{ id: "123:456", slug: "alex", name: "Alex Smith", email: "alex@example.org" }],
+      }) + ld,
+    );
+    expect(result.author).toMatchObject({ name: "Alex Smith", id: "123:456", email: "alex@example.org" });
+    expect(result.review).toEqual([]);
+  });
 });

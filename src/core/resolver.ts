@@ -108,6 +108,37 @@ function sameSlug(a: string, b: string): boolean {
   return normalizeSlug(a) === normalizeSlug(b);
 }
 
+interface ParsedCmsIdentity {
+  source: string;
+  publisher: string;
+  id: string;
+}
+
+function normalizeProfileId(value: string | number): string {
+  return String(value).trim();
+}
+
+function sameProfileId(a: string | number, b: string | number): boolean {
+  return normalizeProfileId(a) === normalizeProfileId(b);
+}
+
+function parseCmsIdentity(candidate: AuthorCandidate): ParsedCmsIdentity | undefined {
+  const raw = candidate.identity?.trim();
+  const source = candidate.evidence.id?.source;
+  if (!raw || /^https?:\/\//i.test(raw) || !source?.startsWith("hydration:") || candidate.profile.id === undefined) {
+    return undefined;
+  }
+  const namespace = source.slice("hydration:".length).toLowerCase();
+  const id = normalizeProfileId(candidate.profile.id);
+  if (!id) return undefined;
+  const prefix = `${namespace}@`;
+  const suffix = `:${id}`;
+  if (!raw.toLowerCase().startsWith(prefix) || !raw.endsWith(suffix)) return undefined;
+  const publisher = raw.slice(prefix.length, -suffix.length).toLowerCase();
+  if (!publisher) return undefined;
+  return { source: namespace, publisher, id };
+}
+
 function candidateIdentity(candidate: AuthorCandidate): string | undefined {
   const raw = candidate.identity?.trim();
   if (!raw) return undefined;
@@ -117,6 +148,8 @@ function candidateIdentity(candidate: AuthorCandidate): string | undefined {
       (raw.replace(/\/+$/, "").toLowerCase() || undefined)
     );
   }
+  const cms = parseCmsIdentity(candidate);
+  if (cms) return `${cms.source}@${cms.publisher}:${cms.id}`;
   return raw.replace(/\/+$/, "").toLowerCase() || undefined;
 }
 
@@ -153,15 +186,9 @@ function sameIdentity(a: AuthorCandidate, b: AuthorCandidate): boolean {
   if (cms.profile.id === undefined || !source?.startsWith("hydration:")) return false;
   try {
     const profileUrl = new URL(leftIsUrl ? left : right);
-    const prefix = `${source.slice("hydration:".length)}@`;
-    const suffix = `:${String(cms.profile.id).trim().replace(/\/+$/, "")}`;
-    if (!cms.identity?.startsWith(prefix) || !cms.identity.trim().replace(/\/+$/, "").endsWith(suffix)) return false;
-    const cmsHost = cms.identity
-      .trim()
-      .replace(/\/+$/, "")
-      .slice(prefix.length, -suffix.length)
-      .toLowerCase()
-      .replace(/^www\./, "");
+    const parsed = parseCmsIdentity(cms);
+    if (!parsed) return false;
+    const cmsHost = parsed.publisher.replace(/^www\./, "");
     return cmsHost === profileUrl.host.toLowerCase().replace(/^www\./, "");
   } catch {
     return false;
@@ -183,14 +210,14 @@ function identityIndex(
   const cmsKey = (candidate: AuthorCandidate): string | undefined => {
     const source = candidate.evidence.id?.source;
     if (!source?.startsWith("hydration:") || candidate.profile.id === undefined) return undefined;
-    const id = String(candidate.profile.id).trim().replace(/\/+$/, "").toLowerCase();
+    const id = normalizeProfileId(candidate.profile.id);
+    if (!id) return undefined;
     const namespace = source.slice("hydration:".length).toLowerCase();
-    const raw = candidate.identity?.trim().replace(/\/+$/, "").toLowerCase();
+    const raw = candidate.identity?.trim();
     if (raw && !/^https?:\/\//i.test(raw)) {
-      const prefix = `${namespace}@`;
-      const suffix = `:${id}`;
-      if (!raw.startsWith(prefix) || !raw.endsWith(suffix)) return undefined;
-      const publisher = raw.slice(prefix.length, -suffix.length).replace(/^www\./, "");
+      const parsed = parseCmsIdentity(candidate);
+      if (!parsed) return undefined;
+      const publisher = parsed.publisher.replace(/^www\./, "");
       return `${namespace}@${publisher}:${id}`;
     }
     return `${namespace}@${host}:${id}`;
@@ -248,14 +275,9 @@ function identityIndex(
         /* Invalid profile URL. */
       }
     } else if (id && cmsKey(candidate)) {
-      const source = candidate.evidence.id!.source.slice("hydration:".length);
-      const normalized = candidate.identity!.trim().replace(/\/+$/, "");
-      const suffix = `:${String(candidate.profile.id).trim().replace(/\/+$/, "")}`;
-      if (normalized.startsWith(`${source}@`) && normalized.endsWith(suffix)) {
-        const publisher = normalized
-          .slice(source.length + 1, -suffix.length)
-          .toLowerCase()
-          .replace(/^www\./, "");
+      const parsed = parseCmsIdentity(candidate);
+      if (parsed) {
+        const publisher = parsed.publisher.replace(/^www\./, "");
         bucket(bridges, `${publisher}:${slug}`).cms.push(i);
       }
     }
@@ -279,7 +301,7 @@ function identityIndex(
     const id = cachedId(candidate);
     const cms = cmsKey(candidate);
     if (!id || !/^https?:\/\//i.test(id) || !cms) continue;
-    const key = `${id}\0${String(candidate.profile.id).trim().replace(/\/+$/, "").toLowerCase()}`;
+    const key = `${id}\0${normalizeProfileId(candidate.profile.id!)}`;
     const previous = profileIds.get(key);
     if (previous) {
       const left = canonicalCms(cms);
@@ -400,6 +422,7 @@ function reviewValuesCompatible(left: AuthorCandidate, right: AuthorCandidate): 
   return AUTHOR_FIELDS.every((field) => {
     if (left.profile[field] === undefined || right.profile[field] === undefined) return true;
     if (!left.evidence[field] || !right.evidence[field]) return true;
+    if (field === "id") return sameProfileId(left.profile[field]!, right.profile[field]!);
     if (field === "name") return sameName(String(left.profile[field]), String(right.profile[field]));
     if (field === "slug") return sameSlug(String(left.profile[field]), String(right.profile[field]));
     return left.profile[field] === right.profile[field];
@@ -549,7 +572,7 @@ function resolveAuthor(
       if (
         previous !== undefined &&
         previous !== value &&
-        !(field === "id" && String(previous).trim() === String(value).trim()) &&
+        !(field === "id" && sameProfileId(previous, value)) &&
         !(field === "name" && sameName(String(previous), String(value))) &&
         !(field === "slug" && sameSlug(String(previous), String(value)))
       )
@@ -624,19 +647,18 @@ function resolveAuthor(
   return author;
 }
 
-function membershipIdentity(candidate: AuthorCandidate): string | undefined {
-  return candidateIdentity(candidate);
-}
-
-function uniqueAuthorshipMembers(candidates: AuthorCandidate[]): AuthorCandidate[] {
-  const seen = new Set<string>();
-  return candidates.filter((candidate) => {
-    const identity = membershipIdentity(candidate);
-    if (!identity) return true;
-    if (seen.has(identity)) return false;
-    seen.add(identity);
-    return true;
-  });
+function uniqueAuthorshipMembers(
+  candidates: AuthorCandidate[],
+  matches: (a: AuthorCandidate, b: AuthorCandidate) => boolean,
+): AuthorCandidate[] {
+  const selected: AuthorCandidate[] = [];
+  for (const candidate of candidates) {
+    if (candidate.identity && selected.some((existing) => existing.identity && matches(existing, candidate))) {
+      continue;
+    }
+    selected.push(candidate);
+  }
+  return selected;
 }
 
 function mapCountsEqual(a: Map<string, number>, b: Map<string, number>): boolean {
@@ -736,6 +758,7 @@ function resolveAuthors(
           candidate.evidence.name &&
           candidate.authorshipGroups?.includes(key),
       ),
+      matches,
     ),
   );
   if (groups.some((members) => members.length < 2)) return [];
