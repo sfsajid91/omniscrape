@@ -495,7 +495,7 @@ function collect(
         }
       }
     }
-    const relationGroup = currentRelation ? hydrationAuthorshipGroup(source, current.path, parentKey) : undefined;
+    const relationGroup = explicitAuthorPath ? hydrationAuthorshipGroup(source, current.path, parentKey) : undefined;
     let relationDuplicate = false;
     if (relationGroup) {
       let groups = emittedRelations.get(obj);

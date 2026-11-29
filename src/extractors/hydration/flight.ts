@@ -444,8 +444,8 @@ export function parseFlightRecords(
   let incomplete = 0;
   const active = new Map<string, unknown>();
   const resolving = new Set<string>();
-  // A back-reference is complete only when its target has finished resolving.
-  const cycleTargets = new Set<string>();
+  // Each record tracks only the active ancestors its output refers to.
+  const dependencies: Array<Set<string>> = [];
   let nodes = 0;
   let limited = false;
   function exhausted(): boolean {
@@ -457,7 +457,7 @@ export function parseFlightRecords(
   function resolveRecord(id: string, depth: number): unknown {
     const normalizedId = id.toLowerCase();
     if (resolving.has(normalizedId)) {
-      cycleTargets.add(normalizedId);
+      dependencies[dependencies.length - 1]?.add(normalizedId);
       return active.get(normalizedId);
     }
     const partialAtDepth = partial.get(normalizedId);
@@ -471,6 +471,8 @@ export function parseFlightRecords(
       peakDepth = Math.max(peakDepth, depth + cached.height);
       return cached.value;
     }
+    const recordDependencies = new Set<string>();
+    dependencies.push(recordDependencies);
     const previousPeak = peakDepth;
     peakDepth = depth;
     const previousIncomplete = incomplete;
@@ -478,7 +480,10 @@ export function parseFlightRecords(
     const remember = (value: unknown) => {
       const height = peakDepth - depth;
       peakDepth = Math.max(previousPeak, peakDepth);
-      if (incomplete === previousIncomplete && cycleTargets.size === 0) {
+      dependencies.pop();
+      recordDependencies.delete(normalizedId);
+      for (const dependency of recordDependencies) dependencies[dependencies.length - 1]?.add(dependency);
+      if (incomplete === previousIncomplete && recordDependencies.size === 0) {
         if (depthTruncations === previousTruncations) memo.set(normalizedId, { value, height });
         else {
           let entries = partial.get(normalizedId);
@@ -492,6 +497,7 @@ export function parseFlightRecords(
     };
     const record = recordsById.get(normalizedId);
     if (!record) {
+      dependencies.pop();
       peakDepth = Math.max(previousPeak, peakDepth);
       return undefined;
     }
@@ -499,6 +505,7 @@ export function parseFlightRecords(
       limited = true;
       if (nodes > context.limits.maxDecodeNodes) incomplete++;
       else depthTruncations++;
+      dependencies.pop();
       peakDepth = Math.max(previousPeak, peakDepth);
       return undefined;
     }
@@ -517,7 +524,6 @@ export function parseFlightRecords(
       }
       resolving.delete(normalizedId);
       active.delete(normalizedId);
-      cycleTargets.delete(normalizedId);
       remember(output);
       return output;
     }
@@ -532,14 +538,12 @@ export function parseFlightRecords(
       }
       resolving.delete(normalizedId);
       active.delete(normalizedId);
-      cycleTargets.delete(normalizedId);
       remember(output);
       return output;
     }
     resolving.add(normalizedId);
     const value = resolveValue(record.value, record.path, depth + 1);
     resolving.delete(normalizedId);
-    cycleTargets.delete(normalizedId);
     remember(value);
     return value;
   }

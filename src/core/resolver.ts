@@ -154,9 +154,10 @@ function sameIdentity(a: AuthorCandidate, b: AuthorCandidate): boolean {
   try {
     const profileUrl = new URL(leftIsUrl ? left : right);
     const prefix = `${source.slice("hydration:".length)}@`;
-    const suffix = `:${String(cms.profile.id)}`;
-    if (!cms.identity?.startsWith(prefix) || !cms.identity.endsWith(suffix)) return false;
+    const suffix = `:${String(cms.profile.id).replace(/\/+$/, "")}`;
+    if (!cms.identity?.startsWith(prefix) || !cms.identity.replace(/\/+$/, "").endsWith(suffix)) return false;
     const cmsHost = cms.identity
+      .replace(/\/+$/, "")
       .slice(prefix.length, -suffix.length)
       .toLowerCase()
       .replace(/^www\./, "");
@@ -172,11 +173,26 @@ function identityIndex(
   candidates: AuthorCandidate[],
   pageUrl: string,
 ): (a: AuthorCandidate, b: AuthorCandidate) => boolean {
+  const identities = new Map<AuthorCandidate, string | undefined>();
+  const cachedId = (candidate: AuthorCandidate): string | undefined => {
+    if (!identities.has(candidate)) identities.set(candidate, candidateIdentity(candidate));
+    return identities.get(candidate);
+  };
+  const host = new URL(pageUrl).host.toLowerCase().replace(/^www\./, "");
   const cmsKey = (candidate: AuthorCandidate): string | undefined => {
     const source = candidate.evidence.id?.source;
     if (!source?.startsWith("hydration:") || candidate.profile.id === undefined) return undefined;
-    const host = new URL(pageUrl).host.toLowerCase().replace(/^www\./, "");
-    return `${source.slice("hydration:".length)}@${host}:${String(candidate.profile.id)}`.toLowerCase();
+    const id = String(candidate.profile.id).replace(/\/+$/, "").toLowerCase();
+    const namespace = source.slice("hydration:".length).toLowerCase();
+    const raw = candidate.identity?.trim().replace(/\/+$/, "").toLowerCase();
+    if (raw && !/^https?:\/\//i.test(raw)) {
+      const prefix = `${namespace}@`;
+      const suffix = `:${id}`;
+      if (!raw.startsWith(prefix) || !raw.endsWith(suffix)) return undefined;
+      const publisher = raw.slice(prefix.length, -suffix.length).replace(/^www\./, "");
+      return `${namespace}@${publisher}:${id}`;
+    }
+    return `${namespace}@${host}:${id}`;
   };
   const unique = [...new Set(candidates)];
   const parent = unique.map((_, i) => i);
@@ -187,15 +203,93 @@ function identityIndex(
     }
     return i;
   };
-  for (let i = 0; i < unique.length; i++) {
-    for (let j = 0; j < i; j++) {
-      if (sameIdentity(unique[i]!, unique[j]!)) parent[root(i)] = root(j);
+  const join = (a: number, b: number) => {
+    parent[root(a)] = root(b);
+  };
+  const exact = new Map<string, number>();
+  const profiles = new Map<string, { urls: number[]; graphs: number[] }>();
+  const bridges = new Map<string, { urls: number[]; cms: number[] }>();
+  const bucket = (map: Map<string, { urls: number[]; cms: number[] }>, key: string) => {
+    let value = map.get(key);
+    if (!value) {
+      value = { urls: [], cms: [] };
+      map.set(key, value);
     }
+    return value;
+  };
+  unique.forEach((candidate, i) => {
+    const id = cachedId(candidate);
+    if (id) {
+      const prior = exact.get(id);
+      if (prior !== undefined) join(i, prior);
+      else exact.set(id, i);
+    }
+    const graph = candidate.identityKind === "jsonld-id";
+    const profile = graph
+      ? candidate.profileIdentity && comparableHttpUrl(candidate.profileIdentity)
+      : id && /^https?:\/\//i.test(id)
+        ? id
+        : undefined;
+    if (profile) {
+      let group = profiles.get(profile);
+      if (!group) {
+        group = { urls: [], graphs: [] };
+        profiles.set(profile, group);
+      }
+      (graph ? group.graphs : group.urls).push(i);
+    }
+    const slug = slugOf(candidate);
+    if (!slug) return;
+    if (profile) {
+      try {
+        bucket(bridges, `${new URL(profile).host.toLowerCase().replace(/^www\./, "")}:${slug}`).urls.push(i);
+      } catch {
+        /* Invalid profile URL. */
+      }
+    } else if (id && cmsKey(candidate)) {
+      const source = candidate.evidence.id!.source.slice("hydration:".length);
+      const normalized = candidate.identity!.replace(/\/+$/, "");
+      const suffix = `:${String(candidate.profile.id).replace(/\/+$/, "")}`;
+      if (normalized.startsWith(`${source}@`) && normalized.endsWith(suffix)) {
+        const publisher = normalized
+          .slice(source.length + 1, -suffix.length)
+          .toLowerCase()
+          .replace(/^www\./, "");
+        bucket(bridges, `${publisher}:${slug}`).cms.push(i);
+      }
+    }
+  });
+  for (const group of profiles.values()) {
+    if (group.urls.length) for (const graph of group.graphs) join(group.urls[0]!, graph);
+  }
+  for (const group of bridges.values()) {
+    if (!group.urls.length || !group.cms.length) continue;
+    for (const url of group.urls) join(url, group.cms[0]!);
+    for (const cms of group.cms) join(cms, group.urls[0]!);
+  }
+  // A shared explicit profile makes the same publisher ID equivalent across sources.
+  const cmsAliases = new Map<string, string>();
+  const profileIds = new Map<string, string>();
+  const canonicalCms = (key: string): string => {
+    while (cmsAliases.has(key)) key = cmsAliases.get(key)!;
+    return key;
+  };
+  for (const candidate of unique) {
+    const id = cachedId(candidate);
+    const cms = cmsKey(candidate);
+    if (!id || !/^https?:\/\//i.test(id) || !cms) continue;
+    const key = `${id}\0${String(candidate.profile.id).replace(/\/+$/, "").toLowerCase()}`;
+    const previous = profileIds.get(key);
+    if (previous) {
+      const left = canonicalCms(cms);
+      const right = canonicalCms(previous);
+      if (left !== right) cmsAliases.set(left, right);
+    } else profileIds.set(key, cms);
   }
   const components = new Map<number, { graphs: Set<string>; urls: Set<string>; cms: Set<string> }>();
   const lookup = new Map<AuthorCandidate, number>();
   unique.forEach((candidate, i) => {
-    const id = candidateIdentity(candidate);
+    const id = cachedId(candidate);
     const key = root(i);
     lookup.set(candidate, key);
     let component = components.get(key);
@@ -205,20 +299,35 @@ function identityIndex(
     }
     if (id && candidate.identityKind === "jsonld-id") component.graphs.add(id);
     else if (id && /^https?:\/\//i.test(id)) component.urls.add(id);
-    else if (id) component.cms.add(id);
+    else if (id && !cmsKey(candidate)) component.cms.add(id);
     const cms = cmsKey(candidate);
-    if (cms) component.cms.add(cms);
+    if (cms) component.cms.add(canonicalCms(cms));
     const profile = candidate.profileIdentity && comparableHttpUrl(candidate.profileIdentity);
     if (profile) component.urls.add(profile);
   });
+  const signature = (candidate: AuthorCandidate) =>
+    JSON.stringify([
+      cachedId(candidate),
+      candidate.identityKind,
+      candidate.profileIdentity && comparableHttpUrl(candidate.profileIdentity),
+      cmsKey(candidate),
+      slugOf(candidate),
+    ]);
+  const signatures = new Map(unique.map((candidate) => [signature(candidate), lookup.get(candidate)!]));
+  const componentKey = (candidate: AuthorCandidate) => lookup.get(candidate) ?? signatures.get(signature(candidate));
   return (a, b) => {
     if (a === b) return true;
-    const left = candidateIdentity(a);
-    const right = candidateIdentity(b);
+    const left = cachedId(a);
+    const right = cachedId(b);
     if (!left || !right) return false;
     if (left === right && (a.identityKind === "jsonld-id") === (b.identityKind === "jsonld-id")) {
-      const component = components.get(lookup.get(a)!);
-      if (component && component.cms.size > 1 && cmsKey(a) !== cmsKey(b)) return false;
+      const component = components.get(componentKey(a)!);
+      if (
+        component &&
+        component.cms.size > 1 &&
+        (cmsKey(a) && canonicalCms(cmsKey(a)!)) !== (cmsKey(b) && canonicalCms(cmsKey(b)!))
+      )
+        return false;
       if (component && component.urls.size > 1 && a.identityKind === "jsonld-id") {
         const leftProfile = a.profileIdentity && comparableHttpUrl(a.profileIdentity);
         const rightProfile = b.profileIdentity && comparableHttpUrl(b.profileIdentity);
@@ -226,8 +335,8 @@ function identityIndex(
       }
       return true;
     }
-    const key = lookup.get(a);
-    if (key === undefined || key !== lookup.get(b)) return false;
+    const key = componentKey(a);
+    if (key === undefined || key !== componentKey(b)) return false;
     const component = components.get(key)!;
     return component.graphs.size <= 1 && component.urls.size <= 1 && component.cms.size <= 1;
   };
@@ -298,8 +407,9 @@ function consolidateReview(
         item.reason === reason &&
         item.candidates.every(
           (previous) =>
-            reviewIdentityMatches(previous, candidate) &&
-            (!(previous.identity || candidate.identity) || matches(candidate, previous)) &&
+            (previous.identity || candidate.identity
+              ? matches(candidate, previous)
+              : reviewIdentityMatches(previous, candidate)) &&
             sameName(previous.profile.name, candidate.profile.name) &&
             reviewValuesCompatible(previous, candidate),
         ),

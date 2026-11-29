@@ -58,4 +58,14 @@ describe("hydration aggregate budgets", () => {
       expect(alice.every(({ evidence }) => evidence.name?.sourcePath === "script[0]#flight:1.name")).toBe(true);
     }
   });
+
+  test("deduplicates a repeated Flight author at the root", () => {
+    const rows = `0:{"authors":[${Array(100).fill('"$1"').join(",")}]}\n1:{"name":"Alice","url":"https://example.com/a"}`;
+    const html = script(`self.__next_f.push([1,${JSON.stringify(rows)}])`);
+    const { document } = parseHTML(html);
+    const result = extractHydrationData(
+      createPageContext(document as unknown as Document, html, pageUrl, DEFAULT_LIMITS),
+    );
+    expect(result.authors.filter(({ profile }) => profile.name === "Alice")).toHaveLength(1);
+  });
 });
