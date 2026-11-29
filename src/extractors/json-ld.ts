@@ -671,33 +671,16 @@ function personCandidate(
   }
   const idUrl = httpIdUrl(entity["@id"], context.baseUrl);
   const preferredUrl = explicitUrl ?? fallbackUrl;
-  let hasIdFragment = false;
-  if (idUrl) {
-    try {
-      hasIdFragment = new URL(idUrl).hash.length > 1;
-    } catch {}
-  }
-  const sameFragmentAlias =
-    hasIdFragment &&
-    !!preferredUrl &&
-    comparableHttpUrl(preferredUrl, { preserveFragment: true }) ===
-      comparableHttpUrl(idUrl!, { preserveFragment: true });
-  const useGraphId =
-    hasIdFragment && !!preferredUrl && !new URL(preferredUrl).hash && !isAuthorProfileUrl(preferredUrl);
-  const identity = useGraphId
-    ? idUrl
-    : preferredUrl && (!idUrl || idUrl.includes("#"))
-      ? preferredUrl
-      : (idUrl ?? preferredUrl);
-  const identityKind =
-    (hasIdFragment && (!preferredUrl || useGraphId || sameFragmentAlias || new URL(preferredUrl).hash)) ||
-    (!idUrl && !!preferredUrl && new URL(preferredUrl).hash.length > 1 && !isAuthorProfileUrl(preferredUrl))
-      ? "jsonld-id"
-      : undefined;
+  const hasIdFragment = !!idUrl && new URL(idUrl).hash.length > 1;
+  const hasUrlFragment = !!preferredUrl && new URL(preferredUrl).hash.length > 1;
+  const identity = hasIdFragment ? idUrl : (preferredUrl ?? idUrl);
+  const identityKind = hasIdFragment || (!idUrl && hasUrlFragment) ? "jsonld-id" : undefined;
+  const profileIdentity = preferredUrl && isAuthorProfileUrl(preferredUrl) ? preferredUrl : undefined;
   return {
     profile,
     identity,
     ...(identityKind ? { identityKind } : {}),
+    ...(profileIdentity ? { profileIdentity } : {}),
     primary,
     evidence,
     ...(socialEvidence.length ? { socialEvidence } : {}),

@@ -327,13 +327,13 @@ function isJobTitle(value: string, allowGenericStaff = false): boolean {
   const last = words.at(-1) ?? "";
   if (!EDITORIAL_ROLES.has(last)) return false;
   if (words.length === 1) return true;
-  return words.slice(0, -1).every((word) => ROLE_MODIFIER_WORDS.has(word));
+  return words.slice(0, -1).every((word) => ROLE_MODIFIER_WORDS.has(word) || EDITORIAL_ROLES.has(word));
 }
 
 function splitBylineNames(raw: string, separator?: string): string[] {
   const stripped =
     text(raw)
-      ?.replace(/^(?:written\s+by|by)\s*:?\s+/i, "")
+      ?.replace(/^(?:(?:written|published)\s+by|by)(?:\s*:\s*|\s+|$)/i, "")
       .trim() ?? "";
   if (!stripped) return [];
   const merged: string[] = [];
@@ -343,13 +343,7 @@ function splitBylineNames(raw: string, separator?: string): string[] {
       if (cleaned) merged.push(cleaned);
     }
   } else {
-    const withoutTitles = stripped
-      .split(",")
-      .filter((part, index) => {
-        return index === 0 || !isJobTitle(part, true);
-      })
-      .join(",");
-    const tokens = withoutTitles.split(/(\s*(?:,\s*(?:and|&)\s+|,|\||\s+(?:and|&)\s+)\s*)/i);
+    const tokens = stripped.split(/(\s*(?:,\s*(?:and|&)\s+|,|\||\s+(?:and|&)\s+)\s*)/i);
     for (let i = 0; i < tokens.length; i += 2) {
       const segment = text(tokens[i]);
       const prevDelimiter = i > 0 ? (tokens[i - 1] ?? "") : "";
@@ -358,6 +352,15 @@ function splitBylineNames(raw: string, separator?: string): string[] {
         merged[merged.length - 1] = `${merged[merged.length - 1]}, ${segment}`;
       } else {
         merged.push(segment);
+      }
+    }
+  }
+  for (let i = 1; i < merged.length; i++) {
+    for (let end = Math.min(merged.length, i + 8); end > i; end--) {
+      if (isJobTitle(merged.slice(i, end).join(" and "), true)) {
+        merged.splice(i, end - i);
+        i--;
+        break;
       }
     }
   }
@@ -830,7 +833,7 @@ function extractAuthors(context: PageContext, domProfile: DomProfileClassificati
     const authorshipGroup = `meta:${metaKey || metaAuthor.path}`;
     const parts = splitBylineNames(metaAuthor.value, metaAuthor.separator);
     for (const raw of parts) {
-      if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|\/)/i.test(raw)) continue;
+      if (/^(?:(?:https?|mailto|javascript|data):|[a-z][a-z0-9+.-]*:\S|\/\/|\/)/i.test(raw)) continue;
       const name = personName(raw);
       if (!name) continue;
       candidates.push({
@@ -904,7 +907,7 @@ function authorsFromScope(
     isValidProfileNameCandidate(element, context),
   );
   const names = rawNames.filter((element) => !isInsideOrganizationScope(element, scope));
-  if (rawNames.length > 0 && names.length === 0 && !text(cleanBylineText(scope))) return [];
+  if (rawNames.length > 0 && names.length === 0 && splitBylineNames(cleanBylineText(scope)).length === 0) return [];
   const separateNames = names.filter((element) => !names.some((other) => other !== element && other.contains(element)));
   if (separateNames.length > 1) return linkedAnchorCandidates(separateNames, context, currentUrls, authorshipGroup);
   const archivedBioScope = scope.matches("header.contentheader--archived-bio") && profilePath;
@@ -1093,7 +1096,16 @@ function authorsFromScope(
   if (authorEmails.length) {
     profile.emails = authorEmails;
   }
-  const linkedProfile = pageProfileScope ? undefined : scopedProfileUrl(scope, context, currentUrls);
+  let linkedProfile = pageProfileScope ? undefined : scopedProfileUrl(scope, context, currentUrls);
+  if (pageProfileScope && profileHeading) {
+    const headingLink = profileHeading.closest("a[href]") ?? profileHeading.querySelector("a[href]");
+    const headingUrl = httpUrl(headingLink?.getAttribute("href"), context.baseUrl);
+    const pageUrl = new URL(context.pageUrl);
+    pageUrl.pathname = pageUrl.pathname.replace(/\/page\/\d+\/?$/i, "/");
+    if (headingUrl && comparableHttpUrl(headingUrl) === comparableHttpUrl(pageUrl.href)) {
+      linkedProfile = { url: headingUrl, sourcePath: `${elementPath(headingLink!)}@href` };
+    }
+  }
   const identity = linkedProfile?.url ?? (pageProfileScope ? context.pageUrl : undefined);
   if (identity) {
     const slug = authorSlugFromUrl(identity);
@@ -1170,6 +1182,7 @@ function unmarkedLinkedBylines(
       paragraphText,
     );
     if (!hasAuthorClass && !startsWithByline) continue;
+    let previousEnd = 0;
     for (const anchor of paragraph.querySelectorAll("a[href]")) {
       if (
         isExcludedAttributionScope(anchor) ||
@@ -1186,15 +1199,18 @@ function unmarkedLinkedBylines(
       const rawHref = (anchor.getAttribute("href") ?? "").trim();
       if (/^mailto:/i.test(rawHref)) continue;
       const anchorText = text(cleanBylineText(anchor)) ?? "";
-      const position = paragraphText.indexOf(anchorText);
-      const preceding = paragraphText.slice(0, position);
+      const position = paragraphText.indexOf(anchorText, previousEnd);
+      const preceding = paragraphText.slice(previousEnd, position).trim();
       if (
         position < 0 ||
-        (preceding.trim() && !/^(?:written\s+by|by)\s*:?\s*$/i.test(preceding) && !/(?:,|\band|&)\s*$/i.test(preceding))
+        (previousEnd === 0
+          ? !!preceding && !/^(?:written\s+by|by)\s*:?\s*$/i.test(preceding)
+          : !/^(?:,\s*(?:and|&)?|\||and|&)$/i.test(preceding))
       )
         continue;
       const name = personName(anchorText);
       if (!name) continue;
+      previousEnd = position + anchorText.length;
       const href = httpUrl(anchor.getAttribute("href"), context.baseUrl);
       const social = socialLink(href, context.baseUrl);
       const identity = social?.url ?? href;
@@ -1477,7 +1493,7 @@ function inspectArticleAnchor(anchor: ParserElement): InspectedArticleAnchor | n
 }
 
 const EXCLUDED_ATTRIBUTION_SELECTOR =
-  "footer, nav, aside, [role='navigation'], [role='complementary'], .share, .sharing, .social-share, .newsletter, .legal, .comments, .comment, [itemprop='comment'], #comments, .related-posts, .related-stories, .more-stories, .trending, .most-popular, dialog, [aria-hidden='true']";
+  "footer, nav, aside, [role='navigation'], [role='complementary'], .share, .sharing, .social-share, .newsletter, .legal, .comments, .comment, [itemprop='comment'], #comments, .related, .related-articles, .recommendations, .related-posts, .related-stories, .more-stories, .trending, .most-popular, dialog, [aria-hidden='true']";
 
 function isExcludedAttributionScope(scope: ParserElement): boolean {
   return !!scope.closest(EXCLUDED_ATTRIBUTION_SELECTOR);

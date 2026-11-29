@@ -201,13 +201,18 @@ function parseMatchedDate(
 }
 
 function parseFormattedDateString(raw: string): Date | undefined {
-  const hyphenated = /^(\d{1,2})-([a-z]{3,9})-(\d{4})$/i.exec(raw);
+  const hyphenated = /^(?:[a-z]{3},\s*)?(\d{1,2})-([a-z]{3,9})-(\d{4})(.*)$/i.exec(raw);
   if (hyphenated) {
     const month = MONTH_NUMBERS.get(hyphenated[2]!.toLowerCase());
-    return month ? parseMatchedDate(raw, Number(hyphenated[3]), month, Number(hyphenated[1])) : undefined;
+    return month
+      ? parseMatchedDate(raw, Number(hyphenated[3]), month, Number(hyphenated[1]), hyphenated[4] || undefined)
+      : undefined;
   }
 
-  const asctime = /^(?:[a-z]{3}\s+)?([a-z]{3,9})\s+(\d{1,2})\s+(\d{1,2}:\d{2}:\d{2})\s+(UTC|GMT)\s+(\d{4})$/i.exec(raw);
+  const asctime =
+    /^(?:[a-z]{3}\s+)?([a-z]{3,9})\s+(\d{1,2})\s+(\d{1,2}:\d{2}:\d{2})\s+(UTC|GMT|[+-]\d{4}|EST|EDT|CST|CDT|MST|MDT|PST|PDT)\s+(\d{4})$/i.exec(
+      raw,
+    );
   if (asctime) {
     const month = MONTH_NUMBERS.get(asctime[1]!.toLowerCase());
     return month

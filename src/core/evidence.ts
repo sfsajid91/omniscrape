@@ -14,6 +14,8 @@ export interface AuthorCandidate {
   /** Explicit profile URL or publisher-namespaced CMS ID; never a name-derived key. */
   identity?: string;
   identityKind?: "url" | "jsonld-id" | "cms-id";
+  /** Explicit profile URL, independently of a JSON-LD graph identifier. */
+  profileIdentity?: string;
   primary: boolean;
   evidence: Partial<Record<keyof AuthorProfile, ValueEvidence>>;
   socialEvidence?: ValueEvidence[];

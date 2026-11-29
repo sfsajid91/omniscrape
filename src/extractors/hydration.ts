@@ -601,7 +601,7 @@ function hasExplicitDifferentUrl(value: Record<string, unknown>, context: PageCo
 }
 
 function hydrationAuthorshipGroup(source: string, path: string, parentKey?: string): string {
-  const groupPath = parentKey === "author" || parentKey === "authors" ? path.replace(/\[\d+\]$/, "") : path;
+  const groupPath = parentKey && AUTHOR_KEYS.has(parentKey) ? path.replace(/\[\d+\]$/, "") : path;
   return `hydration:${source}:${groupPath}`;
 }
 

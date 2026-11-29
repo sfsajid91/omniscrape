@@ -437,6 +437,7 @@ export function parseFlightRecords(
   const memo = new Map<string, unknown>();
   let nodes = 0;
   let limited = false;
+  let truncations = 0;
   function resolveRecord(id: string, depth: number): unknown {
     const normalizedId = id.toLowerCase();
     if (memo.has(normalizedId)) return memo.get(normalizedId);
@@ -444,6 +445,7 @@ export function parseFlightRecords(
     if (!record) return undefined;
     if (++nodes > context.limits.maxDecodeNodes || depth > context.limits.maxDecodeDepth) {
       limited = true;
+      truncations++;
       return undefined;
     }
     if (record.isText) {
@@ -451,30 +453,36 @@ export function parseFlightRecords(
       return record.value;
     }
     if (Array.isArray(record.value)) {
+      const before = truncations;
       const output: unknown[] = [];
       memo.set(normalizedId, output);
       origins.set(output, record.path);
       for (let i = 0; i < record.value.length; i++) {
         output.push(resolveValue(record.value[i], `${record.path}[${i}]`, depth + 1));
       }
+      if (truncations !== before) memo.delete(normalizedId);
       return output;
     }
     if (isRecord(record.value)) {
+      const before = truncations;
       const output: Record<string, unknown> = {};
       memo.set(normalizedId, output);
       origins.set(output, record.path);
       for (const [key, child] of Object.entries(record.value)) {
         output[key] = resolveValue(child, `${record.path}.${key}`, depth + 1);
       }
+      if (truncations !== before) memo.delete(normalizedId);
       return output;
     }
+    const before = truncations;
     const value = resolveValue(record.value, record.path, depth + 1);
-    memo.set(normalizedId, value);
+    if (truncations === before) memo.set(normalizedId, value);
     return value;
   }
   function resolveValue(value: unknown, path: string, depth: number): unknown {
     if (++nodes > context.limits.maxDecodeNodes || depth > context.limits.maxDecodeDepth) {
       limited = true;
+      truncations++;
       return undefined;
     }
     if (typeof value === "string") {

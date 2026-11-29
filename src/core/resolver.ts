@@ -61,12 +61,28 @@ function candidateProvenance(
     const value = candidate.profile[field];
     const evidence = candidate.evidence[field];
     if (value !== undefined && evidence)
-      items.push(provenanceItem(context, `${fieldPrefix}.${field}`, value, evidence, candidate.identity));
+      items.push(
+        provenanceItem(
+          context,
+          `${fieldPrefix}.${field}`,
+          value,
+          evidence,
+          candidate.profileIdentity ?? candidate.identity,
+        ),
+      );
   }
   for (const [index, social] of (candidate.profile.socials ?? []).entries()) {
     const evidence = candidate.socialEvidence?.[index] ?? candidate.evidence.socials;
     if (evidence)
-      items.push(provenanceItem(context, `${fieldPrefix}.socials`, social.url, evidence, candidate.identity));
+      items.push(
+        provenanceItem(
+          context,
+          `${fieldPrefix}.socials`,
+          social.url,
+          evidence,
+          candidate.profileIdentity ?? candidate.identity,
+        ),
+      );
   }
   return items;
 }
@@ -114,9 +130,16 @@ function sameIdentity(a: AuthorCandidate, b: AuthorCandidate): boolean {
   const left = candidateIdentity(a);
   const right = candidateIdentity(b);
   if (left && right && left === right) return true;
+  // Distinct graph identifiers represent distinct entities even with a shared URL.
+  if (a.identityKind === "jsonld-id" && b.identityKind === "jsonld-id") return false;
+  if (a.identityKind === "jsonld-id" || b.identityKind === "jsonld-id") {
+    const graph = a.identityKind === "jsonld-id" ? a : b;
+    const other = graph === a ? b : a;
+    const profile = graph.profileIdentity && comparableHttpUrl(graph.profileIdentity);
+    return !!profile && profile === candidateIdentity(other);
+  }
   // Bridge a CMS ID to a profile URL only within its publisher namespace.
   // Slugs must never override distinct URLs or distinct CMS IDs.
-  if (a.identityKind === "jsonld-id" || b.identityKind === "jsonld-id") return false;
   const leftSlug = slugOf(a);
   const rightSlug = slugOf(b);
   if (!left || !right || !leftSlug || leftSlug !== rightSlug) return false;
@@ -363,7 +386,15 @@ function resolveAuthor(
       for (const email of candidate.profile.emails) {
         const evidence = candidate.evidence.email ?? candidate.evidence.name;
         if (evidence)
-          provenance.push(provenanceItem(context, `${fieldPrefix}.emails`, email, evidence, candidate.identity));
+          provenance.push(
+            provenanceItem(
+              context,
+              `${fieldPrefix}.emails`,
+              email,
+              evidence,
+              candidate.profileIdentity ?? candidate.identity,
+            ),
+          );
       }
     }
     for (const [index, social] of (candidate.profile.socials ?? []).entries()) {
@@ -375,7 +406,15 @@ function resolveAuthor(
         seenSocials.add(key);
         author.socials.push(social);
       }
-      provenance.push(provenanceItem(context, `${fieldPrefix}.socials`, social.url, evidence, candidate.identity));
+      provenance.push(
+        provenanceItem(
+          context,
+          `${fieldPrefix}.socials`,
+          social.url,
+          evidence,
+          candidate.profileIdentity ?? candidate.identity,
+        ),
+      );
     }
   }
   flushReview();

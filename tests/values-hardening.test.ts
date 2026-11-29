@@ -76,6 +76,15 @@ describe("text and personName hardening", () => {
 });
 
 describe("dateString and numericDate hardening", () => {
+  test("accepts timestamped hyphenated and asctime dates", () => {
+    expect(dateString("01-May-2024 12:00:00 GMT")).toBe("2024-05-01T12:00:00.000Z");
+    expect(dateString("Thu, 01-May-2024 12:00:00 GMT")).toBe("2024-05-01T12:00:00.000Z");
+    expect(dateString("Thu Nov 26 10:12:33 +0000 2026")).toBe("2026-11-26T10:12:33.000Z");
+    expect(dateString("Thu Nov 26 10:12:33 EST 2026")).toBe("2026-11-26T15:12:33.000Z");
+    expect(dateString("31-Feb-2024 12:00:00 GMT")).toBeUndefined();
+    expect(dateString("Published 01-May-2024 12:00:00 GMT")).toBeUndefined();
+  });
+
   test("accepts hyphenated day-month and UTC asctime dates", () => {
     expect(dateString("01-May-2024")).toBe("2024-05-01T00:00:00.000Z");
     expect(dateString("Thu Nov 26 10:12:33 UTC 2026")).toBe("2026-11-26T10:12:33.000Z");

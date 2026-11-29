@@ -13,15 +13,35 @@ export function decodeNuxt3(serialized: string, context: PageContext, path: stri
     ) {
       throw new Error("Nuxt graph limit");
     }
+    let parsedChars = 0;
+    let parsedNodes = 0;
     const unwrapEmptyRef = (value: unknown): unknown => {
       if (value === "_") return undefined;
       if (value === "0n") return 0n;
       if (typeof value !== "string") return value;
+      parsedChars += value.length;
+      if (parsedChars > context.limits.maxScriptBytes) throw new Error("Nuxt EmptyRef limit");
+      let parsed: unknown;
       try {
-        return JSON.parse(value);
+        parsed = JSON.parse(value);
       } catch {
         return value;
       }
+      const pending: Array<{ value: unknown; depth: number }> = [{ value: parsed, depth: 0 }];
+      while (pending.length) {
+        const current = pending.pop()!;
+        if (++parsedNodes > context.limits.maxDecodeNodes || current.depth > context.limits.maxDecodeDepth) {
+          throw new Error("Nuxt EmptyRef limit");
+        }
+        if (current.value !== null && typeof current.value === "object") {
+          for (const key in current.value) {
+            if (!Object.hasOwn(current.value, key)) continue;
+            if (parsedNodes + pending.length >= context.limits.maxDecodeNodes) throw new Error("Nuxt EmptyRef limit");
+            pending.push({ value: Reflect.get(current.value, key), depth: current.depth + 1 });
+          }
+        }
+      }
+      return parsed;
     };
     const revivers = {
       Reactive: (value: unknown) => value,
@@ -32,7 +52,7 @@ export function decodeNuxt3(serialized: string, context: PageContext, path: stri
       EmptyRef: unwrapEmptyRef,
       EmptyShallowRef: unwrapEmptyRef,
     };
-    const decoded = parseDevalue(serialized, revivers);
+    const decoded = parseDevalue(JSON.stringify(graph), revivers);
     if (decoded !== null && typeof decoded === "object") return decoded;
     return graph[0] === "Reactive" || graph[0] === "Ref" ? graph[1] : decoded;
   } catch (e) {
@@ -60,6 +80,7 @@ export function nuxtGraphWithinLimits(graph: unknown[], context: PageContext): b
     const seenChildren = new Set<number>();
 
     const pushChild = (item: unknown): boolean => {
+      if (item !== null && typeof item === "object") return false;
       if (typeof item !== "number" || !Number.isInteger(item) || item < 0) return true;
       if (item >= graph.length) return false;
       totalEdges++;
@@ -79,7 +100,18 @@ export function nuxtGraphWithinLimits(graph: unknown[], context: PageContext): b
     if (Array.isArray(value)) {
       if (value.length > maxNodes) return false;
       const tag = typeof value[0] === "string" ? value[0] : undefined;
-      if (tag && value[1] !== null && typeof value[1] === "object") return false;
+      if (
+        tag &&
+        ["Reactive", "ShallowReactive", "Ref", "ShallowRef", "NuxtError", "EmptyRef", "EmptyShallowRef"].includes(
+          tag,
+        ) &&
+        value[1] !== null &&
+        typeof value[1] === "object"
+      ) {
+        if (graph.length >= maxNodes) return false;
+        graph.push(value[1]);
+        value[1] = graph.length - 1;
+      }
       let start = 0;
       let step = 1;
       let end = value.length;
