@@ -441,11 +441,11 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         });
       }
       const given = stripHtml(frag.value.givenName);
-      if (given && !firstGiven) {
+      if (given && personName(given) && !firstGiven) {
         firstGiven = { value: given, sourcePath: frag.fieldPaths?.givenName ?? `${frag.path}.givenName` };
       }
       const family = stripHtml(frag.value.familyName);
-      if (family && !firstFamily) {
+      if (family && personName(family) && !firstFamily) {
         firstFamily = { value: family, sourcePath: frag.fieldPaths?.familyName ?? `${frag.path}.familyName` };
       }
       if (!directPersonName && (given || family)) {
@@ -464,14 +464,12 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
     }
     if (personNames.length === 0) {
       personNames.push(...pairPersonNames);
-      if (firstGiven && firstFamily) {
-        const combined = personName(`${firstGiven.value} ${firstFamily.value}`);
-        if (combined) {
-          personNames.push({
-            normalized: normalizeLabel(combined),
-            sourcePath: firstGiven.sourcePath,
-          });
-        }
+      const combined = firstGiven && firstFamily ? personName(`${firstGiven.value} ${firstFamily.value}`) : undefined;
+      if (combined) {
+        personNames.push({
+          normalized: normalizeLabel(combined),
+          sourcePath: firstGiven!.sourcePath,
+        });
       } else if (pairPersonNames.length === 0) {
         personNames.push(...singlePartPersonNames);
       }
@@ -536,27 +534,28 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
     }
     return false;
   };
+  for (const item of roleBearingObjects) {
+    if (subordinateLiveBlogPaths.has(item.path)) continue;
+    const types = schemaTypes(item.value["@type"]);
+    const rawItemId = text(item.value["@id"]);
+    const resolvedItemId = rawItemId ? resolveId(rawItemId, context, scriptPathOf(item.path)) : undefined;
+    if (isArticleType(types) || (resolvedItemId && articleGroupIds.has(resolvedItemId))) continue;
+    for (const roleField of ["reviewedBy", "editor"] as const) {
+      if (item.value[roleField] !== undefined) {
+        for (const linked of getLinked(item.value[roleField], `${item.path}.${roleField}`)) {
+          if (isRelatedPerson(linked)) {
+            nonAuthorRolePersonKeys.add(entityKey(linked.value, linked.path, context));
+          }
+        }
+      }
+    }
+  }
   let hasCurrentArticle = false;
   for (const entry of entities) {
     const entity = entry.value;
     const types = schemaTypes(entity["@type"]);
     const rawEntryId = text(entity["@id"]);
     const resolvedEntryId = rawEntryId ? resolveId(rawEntryId, context, scriptPathOf(entry.path)) : undefined;
-    if (
-      !subordinateLiveBlogPaths.has(entry.path) &&
-      !isArticleType(types) &&
-      !(resolvedEntryId && articleGroupIds.has(resolvedEntryId))
-    ) {
-      for (const roleField of ["reviewedBy", "editor"] as const) {
-        if (entity[roleField] !== undefined) {
-          for (const linked of getLinked(entity[roleField], `${entry.path}.${roleField}`)) {
-            if (isRelatedPerson(linked)) {
-              nonAuthorRolePersonKeys.add(entityKey(linked.value, linked.path, context));
-            }
-          }
-        }
-      }
-    }
     if (isProfileWebPageType(types) && rootPaths.has(entry.path) && !subordinateLiveBlogPaths.has(entry.path)) {
       const resolvedWebPageId = resolvedEntryId;
       if (!resolvedWebPageId || !seenWebPageIds.has(resolvedWebPageId)) {

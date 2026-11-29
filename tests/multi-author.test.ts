@@ -4271,5 +4271,75 @@ describe("confirmed authors array", () => {
     expect(familyNameOnlyProvenance.provenance.find(({ field }) => field === "author.name")?.sourcePath).toBe(
       "script[0].familyName",
     );
+
+    // Single-part synthesized names are retained when another fragment's opposing part fails personName validation
+    for (const [frags, expectedPath] of [
+      [
+        [
+          { "@type": "Person", "@id": "#p", givenName: "Daily News" },
+          { "@id": "#p", familyName: "X" },
+        ],
+        "script[0].@graph[1].givenName",
+      ],
+      [
+        [
+          { "@type": "Person", "@id": "#p", givenName: "A" },
+          { "@id": "#p", familyName: "Daily News" },
+        ],
+        "script[0].@graph[2].familyName",
+      ],
+      [
+        [
+          { "@type": "Person", "@id": "#p", givenName: "Daily News" },
+          { "@id": "#p", familyName: "a".repeat(120) },
+        ],
+        "script[0].@graph[1].givenName",
+      ],
+    ] as const) {
+      const res = parseHtml({
+        pageUrl: "https://example.com/authors/daily-news",
+        html: ld({
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "NewsArticle",
+              url: "https://example.com/authors/daily-news",
+              headline: "S1",
+              publisher: { "@type": "Organization", name: "Daily News" },
+              author: { "@id": "#p" },
+            },
+            ...frags,
+          ],
+        }),
+      });
+      expect(res.author.name).toBe("Unknown Author");
+      expect(res.issues[0]?.sourcePath).toBe(expectedPath);
+    }
+
+    // Non-article editor/reviewedBy roles on split WebPage fragments or untyped containers are excluded from promotion
+    const splitWebPageEditor = parseHtml({
+      pageUrl: "https://example.com/story",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "WebPage", "@id": "#wp", url: "https://example.com/story" },
+          { "@id": "#wp", editor: { "@id": "#ed" } },
+          { "@type": "Person", "@id": "#ed", name: "Ed Editor", url: "https://example.com/story" },
+        ],
+      }),
+    });
+    expect(splitWebPageEditor.author.name).toBe("Unknown Author");
+
+    const untypedContainerReviewer = parseHtml({
+      pageUrl: "https://example.com/story",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "WebPage", url: "https://example.com/story", mainEntity: { reviewedBy: { "@id": "#rev" } } },
+          { "@type": "Person", "@id": "#rev", name: "Rita Reviewer", url: "https://example.com/story" },
+        ],
+      }),
+    });
+    expect(untypedContainerReviewer.author.name).toBe("Unknown Author");
   });
 });
