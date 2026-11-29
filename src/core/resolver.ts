@@ -147,7 +147,7 @@ function candidateIdentity(candidate: AuthorCandidate): string | undefined {
 
 function slugOf(candidate: AuthorCandidate): string | undefined {
   const slug = candidate.profile.slug;
-  return typeof slug === "string" && slug.trim() ? slug.trim().toLowerCase() : undefined;
+  return typeof slug === "string" && slug.trim() ? normalizeSlug(slug) : undefined;
 }
 
 type IdentityMatcher = ((a: AuthorCandidate, b: AuthorCandidate) => boolean) & {
@@ -263,11 +263,8 @@ export function identityIndex(candidates: AuthorCandidate[], pageUrl: string): I
       }
       (graph ? group.graphs : group.urls).push(i);
     }
-    const bridgeSlug =
-      graph && profile
-        ? (slugOf(candidate) ??
-          (isAuthorProfileUrl(profile) ? authorSlugFromUrl(profile)?.trim().toLowerCase() : undefined))
-        : slugOf(candidate);
+    const derivedBridgeSlug = graph && profile && isAuthorProfileUrl(profile) ? authorSlugFromUrl(profile) : undefined;
+    const bridgeSlug = slugOf(candidate) ?? (derivedBridgeSlug?.trim() ? normalizeSlug(derivedBridgeSlug) : undefined);
     if (!bridgeSlug) return;
     if (profile) {
       try {
@@ -1023,7 +1020,6 @@ function resolveAuthors(
       }
       const slug = slugOf(member);
       if (name && slug) {
-        const normalizedSlug = normalizeSlug(slug);
         const cms = matches.cmsId(member);
         const directUrls = new Set<string>();
         if (member.identityKind !== "jsonld-id" && id && /^https?:\/\//i.test(id)) directUrls.add(id);
@@ -1037,7 +1033,7 @@ function resolveAuthors(
           const parsed = parseCmsIdentity(member);
           if (parsed) {
             const publisher = parsed.publisher.replace(/^www\./, "");
-            const key = `${publisher}:${normalizedSlug}\0${name}`;
+            const key = `${publisher}:${slug}\0${name}`;
             if (urlSlugClaims.has(key)) return true;
             cmsSlugClaims.add(key);
           }
@@ -1045,7 +1041,7 @@ function resolveAuthors(
           for (const url of directUrls) {
             try {
               const urlHost = new URL(url).host.toLowerCase().replace(/^www\./, "");
-              const key = `${urlHost}:${normalizedSlug}\0${name}`;
+              const key = `${urlHost}:${slug}\0${name}`;
               if (cmsSlugClaims.has(key)) return true;
               urlSlugClaims.add(key);
             } catch {

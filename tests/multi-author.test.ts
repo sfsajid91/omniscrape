@@ -4559,5 +4559,141 @@ describe("confirmed authors array", () => {
     });
     expect(orgSharedIdWithWebSite.editorial.publisher).toBe("Daily News");
     expect(orgSharedIdWithWebSite.review).toEqual([]);
+
+    // @id-referenced ItemList non-article works and external mainEntityOfPage role containers do not block the editor's own author profile
+    const itemListRefEditorOnProfile = parseHtml({
+      pageUrl: "https://example.com/authors/alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "Person", "@id": "#alice", name: "Alice Editor", url: "https://example.com/authors/alice" },
+          { "@type": "ItemList", itemListElement: [{ "@type": "ListItem", position: 1, item: { "@id": "#work-1" } }] },
+          { "@type": "CreativeWork", "@id": "#work-1", headline: "Story Alice Edited", editor: { "@id": "#alice" } },
+        ],
+      }),
+    });
+    expect(itemListRefEditorOnProfile.author.name).toBe("Alice Editor");
+
+    for (const extraNodes of [
+      [
+        {
+          "@type": "MedicalWebPage",
+          headline: "Heart Health Guide",
+          mainEntityOfPage: "https://example.com/guides/heart-health",
+          reviewedBy: { "@id": "#alice" },
+        },
+      ],
+      [
+        {
+          "@type": "MedicalWebPage",
+          headline: "Heart Health Guide",
+          mainEntityOfPage: { "@id": "#guide-page" },
+          reviewedBy: { "@id": "#alice" },
+        },
+        { "@type": "WebPage", "@id": "#guide-page", url: "https://example.com/guides/heart-health" },
+      ],
+    ]) {
+      const externalMainEntityReviewer = parseHtml({
+        pageUrl: "https://example.com/authors/alice",
+        html: ld({
+          "@context": "https://schema.org",
+          "@graph": [
+            { "@type": "Person", "@id": "#alice", name: "Alice Editor", url: "https://example.com/authors/alice" },
+            ...extraNodes,
+          ],
+        }),
+      });
+      expect(externalMainEntityReviewer.author.name).toBe("Alice Editor");
+    }
+
+    // Current-page mainEntityOfPage and BreadcrumbList (inline or split) still block editor/reviewer promotion
+    for (const extraNodes of [
+      [
+        {
+          "@type": "MedicalWebPage",
+          headline: "Alice Page",
+          mainEntityOfPage: "https://example.com/authors/alice",
+          reviewedBy: { "@id": "#alice" },
+        },
+      ],
+      [
+        {
+          "@type": "BreadcrumbList",
+          itemListElement: [
+            {
+              "@type": "ListItem",
+              position: 1,
+              item: { "@type": "WebPage", "@id": "https://example.com/authors/alice", editor: { "@id": "#alice" } },
+            },
+          ],
+        },
+      ],
+      [
+        { "@type": "BreadcrumbList", "@id": "#bc" },
+        {
+          "@id": "#bc",
+          itemListElement: [
+            {
+              "@type": "ListItem",
+              position: 1,
+              item: { "@type": "WebPage", "@id": "#wp", editor: { "@id": "#alice" } },
+            },
+          ],
+        },
+      ],
+    ]) {
+      const blockedCurrentPageRole = parseHtml({
+        pageUrl: "https://example.com/authors/alice",
+        html: ld({
+          "@context": "https://schema.org",
+          "@graph": [
+            { "@type": "Person", "@id": "#alice", name: "Alice Editor", url: "https://example.com/authors/alice" },
+            ...extraNodes,
+          ],
+        }),
+      });
+      expect(blockedCurrentPageRole.author.name).toBe("Unknown Author");
+    }
+
+    // By-prefixed split givenName/familyName normalizes via personName before deduplicating for publisher-match quarantine
+    const byPrefixedSplitPubMatch = parseHtml({
+      pageUrl: "https://example.com/authors/daily-news",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/authors/daily-news",
+            headline: "Profile Story",
+            publisher: { "@type": "Organization", name: "Daily News" },
+            author: { "@id": "#p" },
+          },
+          { "@type": "Person", "@id": "#p", givenName: "By Daily News" },
+          { "@type": "Person", "@id": "#p", familyName: "Daily News" },
+        ],
+      }),
+    });
+    expect(byPrefixedSplitPubMatch.author.name).toBe("Unknown Author");
+    expect(byPrefixedSplitPubMatch.issues[0]?.sourcePath).toBe("script[0].@graph[1].givenName");
+
+    // Non-ASCII author profile URLs reconcile with decoded CMS hydration slugs across JSON-LD @id and CMS identities
+    const nonAsciiSlugBridge = parseHtml({
+      pageUrl: "https://example.com/story-1",
+      html: `${ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/story-1",
+            headline: "Story 1",
+            author: { "@id": "#jose" },
+          },
+          { "@type": "Person", "@id": "#jose", name: "José García", url: "https://example.com/authors/josé-garcía" },
+        ],
+      })}<script>window.qt = { data: { story: { headline: "Story 1", authors: [{ id: 42, name: "José García", slug: "josé-garcía" }] } } };</script>`,
+    });
+    expect(nonAsciiSlugBridge.author.name).toBe("José García");
+    expect(nonAsciiSlugBridge.author.id).toBe(42);
+    expect(nonAsciiSlugBridge.review).toEqual([]);
   });
 });
