@@ -4906,5 +4906,133 @@ describe("confirmed authors array", () => {
       }),
     });
     expect(blankNodeMainEntityArticle.author.name).toBe("Alice Blank");
+
+    // Absolute and root-relative same-page fragment @ids in mainEntityOfPage do not promote listed/related articles
+    const absFragListing = parseHtml({
+      pageUrl: "https://example.com/section/news",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "ItemList",
+            itemListElement: [
+              { "@type": "ListItem", position: 1, item: { "@id": "https://example.com/section/news#listed-art" } },
+            ],
+          },
+          {
+            "@type": "NewsArticle",
+            "@id": "https://example.com/section/news#listed-art",
+            headline: "Listed Story",
+            mainEntityOfPage: { "@id": "https://example.com/section/news#listed-page" },
+            author: { "@type": "Person", name: "Bob Listed", url: "https://example.com/authors/bob" },
+          },
+          { "@type": "WebPage", "@id": "https://example.com/section/news#listed-page", name: "Listed Page" },
+        ],
+      }),
+    });
+    expect(absFragListing.author.name).toBe("Unknown Author");
+
+    const absFragProfile = parseHtml({
+      pageUrl: "https://example.com/authors/alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "Person", "@id": "#alice", name: "Alice Profile", url: "https://example.com/authors/alice" },
+          {
+            "@type": "ItemList",
+            itemListElement: [{ "@type": "ListItem", position: 1, item: { "@id": "#listed-art" } }],
+          },
+          {
+            "@type": "NewsArticle",
+            "@id": "#listed-art",
+            headline: "Listed Story",
+            mainEntityOfPage: "/authors/alice#listed-page",
+            author: { "@type": "Person", name: "Bob Listed", url: "https://example.com/authors/bob" },
+          },
+        ],
+      }),
+    });
+    expect(absFragProfile.author.name).toBe("Alice Profile");
+
+    const absFragStory = parseHtml({
+      pageUrl: "https://example.com/stories/story-a",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/stories/story-a",
+            headline: "Main Story A",
+            author: { "@type": "Person", name: "Alice Main", url: "https://example.com/authors/alice" },
+          },
+          {
+            "@type": "ItemList",
+            itemListElement: [
+              { "@type": "ListItem", position: 1, item: { "@id": "https://example.com/stories/story-a#related-art" } },
+            ],
+          },
+          {
+            "@type": "NewsArticle",
+            "@id": "https://example.com/stories/story-a#related-art",
+            headline: "Related Story B",
+            mainEntityOfPage: { "@id": "https://example.com/stories/story-a#related-page" },
+            author: { "@type": "Person", name: "Bob Related", url: "https://example.com/authors/bob" },
+          },
+          { "@type": "WebPage", "@id": "https://example.com/stories/story-a#related-page", name: "Related Page" },
+        ],
+      }),
+    });
+    expect(absFragStory.author.name).toBe("Alice Main");
+
+    // mainEntityOfPage object with url: null still allows sole root article fallback
+    const nullUrlMainEntity = parseHtml({
+      pageUrl: "https://example.com/stories/story-a",
+      html: ld({
+        "@context": "https://schema.org",
+        "@type": "NewsArticle",
+        headline: "Null URL MainEntity",
+        mainEntityOfPage: { "@type": "WebPage", "@id": "#webpage", url: null },
+        author: { "@type": "Person", name: "Alice Null", url: "https://example.com/authors/alice" },
+      }),
+    });
+    expect(nullUrlMainEntity.author.name).toBe("Alice Null");
+
+    // ItemList-referenced WebPage and ProfilePage nodes do not promote listed people as the current page author
+    const listedWebPageMainEntity = parseHtml({
+      pageUrl: "https://example.com/section/news",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "ItemList",
+            itemListElement: [{ "@type": "ListItem", position: 1, item: { "@id": "#listed-page" } }],
+          },
+          { "@type": "WebPage", "@id": "#listed-page", mainEntity: { "@id": "#bob" } },
+          { "@type": "Person", "@id": "#bob", name: "Bob Listed" },
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/stories/story-1",
+            headline: "S1",
+            author: { "@id": "#bob" },
+          },
+        ],
+      }),
+    });
+    expect(listedWebPageMainEntity.author.name).toBe("Unknown Author");
+
+    const listedProfilePageMainEntity = parseHtml({
+      pageUrl: "https://example.com/authors",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "ItemList",
+            itemListElement: [{ "@type": "ListItem", position: 1, item: { "@id": "#listed-pp" } }],
+          },
+          { "@type": "ProfilePage", "@id": "#listed-pp", mainEntity: { "@type": "Person", name: "Bob Listed" } },
+        ],
+      }),
+    });
+    expect(listedProfilePageMainEntity.author.name).toBe("Unknown Author");
   });
 });
