@@ -189,7 +189,12 @@ function getPageScope(context: PageContext): PageScope {
     if (!comparable) return;
     pageUrls.add(comparable);
     try {
-      pageHosts.add(new URL(comparable).host.toLowerCase().replace(/^www\./, ""));
+      const parsed = new URL(comparable);
+      pageHosts.add(parsed.host.toLowerCase().replace(/^www\./, ""));
+      if (parsed.search) {
+        const queryless = comparableHttpUrl(`${parsed.origin}${parsed.pathname}`);
+        if (queryless) pageUrls.add(queryless);
+      }
     } catch {
       /* Invalid URL. */
     }

@@ -7,6 +7,7 @@ import {
   comparableHttpUrl,
   dateString,
   emailAddress,
+  foldLatinDiacritics,
   httpUrl,
   imageUrl,
   isAuthorProfileUrl,
@@ -26,6 +27,10 @@ type IndexedEntity = {
   fieldPaths?: Record<string, string>;
   inLiveBlogUpdate?: boolean;
 };
+type PersonUrlInfo = {
+  sharedUrls: string[];
+  hasAnyUrl: boolean;
+};
 const MAX_ENTITIES = 20_000;
 const MAX_ARRAY_ITEMS = 500;
 const MAX_ARTICLE_TITLE = 300;
@@ -33,6 +38,17 @@ const MAX_BIO = 2000;
 const MAX_ROLE = 200;
 const REFERENCE_STRING = /^(?:#\S*|\/\S*|\.\/\S*|\.\.\/\S*|_:\S+|[a-z][a-z0-9+.-]*:\S*)$/i;
 const BYLINE_PREFIX_STRING = /^(?:written\s+by|by)\s*:/i;
+const SCALAR_PROFILE_FIELDS = [
+  "name",
+  "givenName",
+  "familyName",
+  "id",
+  "slug",
+  "designation",
+  "bio",
+  "avatarUrl",
+  "email",
+] as const;
 
 const ARTICLE_TYPES = new Set([
   "Article",
@@ -134,7 +150,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         ...(current.inLiveBlogUpdate ? { inLiveBlogUpdate: true } : {}),
       };
       if (typeof obj["@id"] === "string") {
-        const id = resolveId(obj["@id"], context);
+        const id = resolveId(obj["@id"], context, script.path);
         if (id) {
           const group = references.get(id) ?? [];
           group.push(entry);
@@ -158,7 +174,12 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
 
   const isSubstantive = (entity: Entity): boolean =>
     Object.keys(entity).some((key) => key !== "@id" && key !== "@type" && key !== "@context");
+  const resolvedReferencesCache = new Map<string, IndexedEntity[]>();
   const resolveReferences = (id: string, local?: IndexedEntity): IndexedEntity[] => {
+    if (!local) {
+      const cached = resolvedReferencesCache.get(id);
+      if (cached) return cached;
+    }
     const output: IndexedEntity[] = [];
     const queue = [id];
     const seenIds = new Set<string>();
@@ -172,7 +193,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
       if (local && currentId === id && !entries.some((entry) => entry.path === local.path)) entries.push(local);
       for (const entry of entries) {
         const nextId = text(entry.value["@id"]);
-        const normalizedNextId = nextId ? resolveId(nextId, context) : undefined;
+        const normalizedNextId = nextId ? resolveId(nextId, context, scriptPathOf(entry.path)) : undefined;
         if (normalizedNextId && normalizedNextId !== currentId) queue.push(normalizedNextId);
         if (isSubstantive(entry.value) && !seenPaths.has(entry.path)) {
           seenPaths.add(entry.path);
@@ -182,6 +203,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
     }
     if (queue.length)
       context.issues.push({ sourcePath: local?.path ?? "JSON-LD", message: "Reference traversal limit reached" });
+    else if (!local) resolvedReferencesCache.set(id, output);
     return output;
   };
   const getLinked = (value: unknown, relationshipPath: string): IndexedEntity[] => {
@@ -202,7 +224,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           !BYLINE_PREFIX_STRING.test(trimmedString) &&
           REFERENCE_STRING.test(trimmedString);
         const rawId = object ? text(object["@id"]) : isReferenceString ? trimmedString : undefined;
-        const id = rawId ? resolveId(rawId, context) : undefined;
+        const id = rawId ? resolveId(rawId, context, scriptPathOf(current.path)) : undefined;
         if (id) {
           output.push(...resolveReferences(id, object ? { value: object, path: current.path } : undefined));
         } else if (object && (isEntity(object) || isSubstantive(object))) {
@@ -258,14 +280,21 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
     return types.has("Person") || types.has("Author");
   });
   const personIdentityKeys = new Set(personEntries.map((item) => entityKey(item.value, item.path, context)));
-  const sharedExplicitUrlsFor = (entity: Entity): string[] => {
+  const personUrlInfoCache = new Map<string, PersonUrlInfo>();
+  const personUrlInfoFor = (entity: Entity, path: string): PersonUrlInfo => {
     const rawId = text(entity["@id"]);
-    const id = rawId ? resolveId(rawId, context) : undefined;
-    if (!id) return [];
+    const id = rawId ? resolveId(rawId, context, scriptPathOf(path)) : undefined;
+    if (!id) return { sharedUrls: [], hasAnyUrl: false };
+    const cached = personUrlInfoCache.get(id);
+    if (cached) return cached;
     const urls = new Map<string, string>();
+    let hasAnyUrl = false;
     for (const ref of references.get(id) ?? []) {
+      if (!isRelatedPerson(ref.value)) continue;
       const url = httpUrl(ref.value.url, context.baseUrl);
-      if (url && isProfileCandidateUrl(url, context)) {
+      if (!url) continue;
+      hasAnyUrl = true;
+      if (isProfileCandidateUrl(url, context)) {
         const key = comparableHttpUrl(url) ?? url;
         const existing = urls.get(key);
         if (!existing || (hasUrlFragment(existing) && (!hasUrlFragment(url) || url < existing))) {
@@ -273,7 +302,9 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         }
       }
     }
-    return [...urls.values()];
+    const info: PersonUrlInfo = { sharedUrls: [...urls.values()], hasAnyUrl };
+    personUrlInfoCache.set(id, info);
+    return info;
   };
   const publisherMatchingArticlePaths = new Set<string>();
   const subordinateUpdatePersonKeys = new Set<string>();
@@ -329,6 +360,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
       !subordinateLiveBlogPaths.has(entry.path) &&
       isCurrentArticle(
         entity,
+        entry.path,
         context,
         rootArticleEntries.length === 1 && rootPaths.has(entry.path),
         hasProfilePage,
@@ -338,7 +370,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
     ) {
       const articleId = text(entity["@id"]);
       const groupIdentity = articleId
-        ? (resolveId(articleId, context) ?? articleId)
+        ? (resolveId(articleId, context, scriptPathOf(entry.path)) ?? articleId)
         : (httpUrl(entity.url, context.baseUrl) ?? entry.path);
       const group = `json-ld:${groupIdentity}`;
       for (const linked of getLinked(entity.author, `${entry.path}.author`)) {
@@ -354,12 +386,33 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
   }
 
   const emitted = new Set<string>();
+  const expandedPersonIds = new Set<string>();
+  const urlLessNonHttpGroups = new Map<string, number[]>();
+  const recordAuthor = (candidate: AuthorCandidate, entity: Entity, path: string) => {
+    const index = result.authors.length;
+    result.authors.push(candidate);
+    if (candidate.identity === undefined) {
+      const rawId = text(entity["@id"]);
+      if (rawId && /^(?:urn:|tag:|did:|doi:|_:)/i.test(rawId.trim())) {
+        const scopedId = resolveId(rawId, context, scriptPathOf(path));
+        if (scopedId) {
+          const indices = urlLessNonHttpGroups.get(scopedId) ?? [];
+          indices.push(index);
+          urlLessNonHttpGroups.set(scopedId, indices);
+        }
+      }
+    }
+  };
   for (const entry of entities) {
     const entity = entry.value;
     const types = schemaTypes(entity["@type"]);
     if (types.has("Person") || types.has("Author")) {
       const rawId = text(entity["@id"]);
-      const id = rawId ? resolveId(rawId, context) : undefined;
+      const id = rawId ? resolveId(rawId, context, scriptPathOf(entry.path)) : undefined;
+      if (id) {
+        if (expandedPersonIds.has(id)) continue;
+        expandedPersonIds.add(id);
+      }
       const fragments = id ? resolveReferences(id) : [entry];
       for (const fragment of fragments) {
         if (!isRelatedPerson(fragment.value) || emitted.has(fragment.path)) continue;
@@ -386,13 +439,13 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           primary,
           scope,
           fragment.fieldPaths,
-          sharedExplicitUrlsFor(fragment.value),
+          personUrlInfoFor(fragment.value, fragment.path),
         );
         if (!candidate) continue;
         const groups = primaryPersonGroups.get(key);
         if (groups?.length) candidate.authorshipGroups = [...groups];
         emitted.add(fragment.path);
-        result.authors.push(candidate);
+        recordAuthor(candidate, fragment.value, fragment.path);
       }
       continue;
     }
@@ -406,11 +459,11 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           true,
           "profile",
           linked.fieldPaths,
-          sharedExplicitUrlsFor(linked.value),
+          personUrlInfoFor(linked.value, linked.path),
         );
         if (!candidate) continue;
         emitted.add(linked.path);
-        result.authors.push(candidate);
+        recordAuthor(candidate, linked.value, linked.path);
       }
     }
     if (isArticleType(types)) {
@@ -418,6 +471,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         !subordinateLiveBlogPaths.has(entry.path) &&
         isCurrentArticle(
           entity,
+          entry.path,
           context,
           rootArticleEntries.length === 1 && rootPaths.has(entry.path),
           hasProfilePage,
@@ -434,13 +488,13 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
             true,
             "byline",
             linked.fieldPaths,
-            sharedExplicitUrlsFor(linked.value),
+            personUrlInfoFor(linked.value, linked.path),
           );
           if (!candidate) continue;
           const groups = primaryPersonGroups.get(entityKey(linked.value, linked.path, context));
           if (groups?.length) candidate.authorshipGroups = [...groups];
           emitted.add(linked.path);
-          result.authors.push(candidate);
+          recordAuthor(candidate, linked.value, linked.path);
         }
       }
       const article = articleCandidate(entity, entry.path, context, resolveReferences, current);
@@ -470,7 +524,83 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
     articlePaths.add(evidence.sourcePath);
     return true;
   });
+  coalesceUrlLessNonHttpAuthors(result, urlLessNonHttpGroups);
   return result;
+}
+
+function normalizeAuthorName(value: string): string {
+  return foldLatinDiacritics(value).replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+function areCandidatesCompatible(group: AuthorCandidate[]): boolean {
+  const seen: Partial<Record<(typeof SCALAR_PROFILE_FIELDS)[number], string | number>> = {};
+  for (const candidate of group) {
+    for (const field of SCALAR_PROFILE_FIELDS) {
+      const value = candidate.profile[field];
+      if (value === undefined) continue;
+      const normalized = field === "name" ? normalizeAuthorName(String(value)) : value;
+      const previous = seen[field];
+      if (previous !== undefined && previous !== normalized) return false;
+      if (previous === undefined) seen[field] = normalized;
+    }
+  }
+  return true;
+}
+
+function coalesceUrlLessNonHttpAuthors(result: JsonLdResult, groups: Map<string, number[]>): void {
+  const removeIndices = new Set<number>();
+  for (const indices of groups.values()) {
+    if (indices.length < 2) continue;
+    const group = indices.map((index) => result.authors[index]!);
+    if (!areCandidatesCompatible(group)) {
+      for (const candidate of group) delete candidate.authorshipGroups;
+      continue;
+    }
+    const mergedProfile: Partial<AuthorProfile> = {};
+    const mergedEvidence: AuthorCandidate["evidence"] = {};
+    const mergedSocials: NonNullable<AuthorProfile["socials"]> = [];
+    const mergedSocialEvidence: ValueEvidence[] = [];
+    const seenSocials = new Set<string>();
+    const mergedGroups = new Set<string>();
+    let anyPrimary = false;
+    for (const candidate of group) {
+      if (candidate.primary) anyPrimary = true;
+      for (const field of SCALAR_PROFILE_FIELDS) {
+        const value = candidate.profile[field];
+        if (value !== undefined && mergedProfile[field] === undefined) {
+          if (field === "id") mergedProfile.id = value as string | number;
+          else mergedProfile[field] = String(value);
+          if (candidate.evidence[field]) mergedEvidence[field] = candidate.evidence[field];
+        }
+      }
+      for (const [idx, social] of (candidate.profile.socials ?? []).entries()) {
+        const key = `${social.platform}\0${social.url}\0${social.handle ?? ""}\0${social.isPersonal}`;
+        if (seenSocials.has(key)) continue;
+        seenSocials.add(key);
+        mergedSocials.push(social);
+        const socialEv = candidate.socialEvidence?.[idx] ?? candidate.evidence.socials;
+        if (socialEv) mergedSocialEvidence.push(socialEv);
+      }
+      for (const grp of candidate.authorshipGroups ?? []) mergedGroups.add(grp);
+    }
+    if (mergedSocials.length) {
+      mergedProfile.socials = mergedSocials;
+      const socialsEvidence = group.find((candidate) => candidate.evidence.socials)?.evidence.socials;
+      if (socialsEvidence) mergedEvidence.socials = socialsEvidence;
+    }
+    result.authors[indices[0]!] = {
+      profile: mergedProfile,
+      identity: undefined,
+      primary: anyPrimary,
+      evidence: mergedEvidence,
+      ...(mergedSocialEvidence.length ? { socialEvidence: mergedSocialEvidence } : {}),
+      ...(mergedGroups.size ? { authorshipGroups: [...mergedGroups] } : {}),
+    };
+    for (let i = 1; i < indices.length; i++) removeIndices.add(indices[i]!);
+  }
+  if (removeIndices.size > 0) {
+    result.authors = result.authors.filter((_, index) => !removeIndices.has(index));
+  }
 }
 
 function isEntity(value: Entity): boolean {
@@ -501,6 +631,7 @@ function isArticleType(types: Set<string>): boolean {
 
 function resolveArticleUrls(
   entity: Entity,
+  path: string,
   context: PageContext,
   resolveReferences: (id: string, local?: IndexedEntity) => IndexedEntity[],
 ): { explicit: boolean; urls: string[]; field?: string } {
@@ -518,7 +649,7 @@ function resolveArticleUrls(
     if (!trimmed) return { explicit: false, urls: [] };
     const urls: string[] = [];
     const direct = httpIdUrl(trimmed, context.baseUrl);
-    const refId = resolveId(trimmed, context);
+    const refId = resolveId(trimmed, context, scriptPathOf(path));
     if (refId) {
       for (const ref of resolveReferences(refId)) {
         const refUrl = httpUrl(ref.value.url, context.baseUrl);
@@ -533,7 +664,7 @@ function resolveArticleUrls(
     const directUrl = httpUrl(rawMain.url, context.baseUrl);
     if (directUrl) urls.push(directUrl);
     const rawRefId = text(rawMain["@id"]);
-    const refId = rawRefId ? resolveId(rawRefId, context) : undefined;
+    const refId = rawRefId ? resolveId(rawRefId, context, scriptPathOf(path)) : undefined;
     if (refId) {
       for (const ref of resolveReferences(refId)) {
         const refUrl = httpUrl(ref.value.url, context.baseUrl);
@@ -550,13 +681,14 @@ function resolveArticleUrls(
 
 function isCurrentArticle(
   entity: Entity,
+  path: string,
   context: PageContext,
   isRootArticle: boolean,
   hasProfilePage: boolean,
   matchesPublisherOnProfile: boolean,
   resolveReferences: (id: string, local?: IndexedEntity) => IndexedEntity[],
 ): boolean {
-  const { explicit, urls } = resolveArticleUrls(entity, context, resolveReferences);
+  const { explicit, urls } = resolveArticleUrls(entity, path, context, resolveReferences);
   if (isAuthorProfileUrl(context.pageUrl)) {
     if (hasProfilePage || matchesPublisherOnProfile || !explicit) return false;
     return urls.some((candidate) => pageMatches(candidate, context));
@@ -591,17 +723,22 @@ function httpIdUrl(value: unknown, baseUrl: string): string | undefined {
   return httpUrl(raw, baseUrl);
 }
 
-function resolveId(id: string, context: PageContext): string | undefined {
+function scriptPathOf(path: string): string {
+  return path.match(/^script\[\d+\]/)?.[0] ?? "";
+}
+
+function resolveId(id: string, context: PageContext, scriptPath?: string): string | undefined {
   const trimmed = id.trim();
   if (!trimmed || /\s/.test(trimmed)) return undefined;
-  if (/^(?:urn:|tag:|did:|doi:|_:)/i.test(trimmed)) return trimmed;
+  if (/^_:/i.test(trimmed)) return scriptPath ? `${scriptPath}\0${trimmed}` : trimmed;
+  if (/^(?:urn:|tag:|did:|doi:)/i.test(trimmed)) return trimmed;
   const resolved = httpUrl(trimmed, context.baseUrl);
   return resolved ? (comparableHttpUrl(resolved, { preserveFragment: true }) ?? resolved) : undefined;
 }
 
 function entityKey(entity: Entity, path: string, context: PageContext): string {
   const id = text(entity["@id"]);
-  return id ? (resolveId(id, context) ?? id) : path;
+  return id ? (resolveId(id, context, scriptPathOf(path)) ?? id) : path;
 }
 
 function hasUrlFragment(url: string): boolean {
@@ -623,7 +760,7 @@ function personCandidate(
   primary: boolean,
   scope: ValueEvidence["scope"],
   sourcePaths?: Record<string, string>,
-  sharedUrls: string[] = [],
+  urlInfo: PersonUrlInfo = { sharedUrls: [], hasAnyUrl: false },
 ): AuthorCandidate | undefined {
   const profile: Partial<AuthorProfile> = {};
   const evidence: AuthorCandidate["evidence"] = {};
@@ -685,11 +822,14 @@ function personCandidate(
     const slug = authorSlugFromUrl(explicitUrl);
     if (slug) put("slug", slug, sourcePath("url", `${path}.url`));
   }
+  const { sharedUrls, hasAnyUrl } = urlInfo;
   const idUrl = httpIdUrl(entity["@id"], context.baseUrl);
   const rawId = text(entity["@id"]);
   const nonHttpId =
-    !idUrl && rawId && /^(?:urn:|tag:|did:|doi:|_:)/i.test(rawId.trim()) ? resolveId(rawId, context) : undefined;
-  const resolvedId = idUrl ?? nonHttpId;
+    !idUrl && rawId && /^(?:urn:|tag:|did:|doi:|_:)/i.test(rawId.trim())
+      ? resolveId(rawId, context, scriptPathOf(path))
+      : undefined;
+  const resolvedId = idUrl ?? (nonHttpId && (hasAnyUrl || !!explicitUrl) ? nonHttpId : undefined);
   const fallbackUrl = sharedUrls.length === 1 ? sharedUrls[0] : undefined;
   const preferredUrl = explicitUrl ?? fallbackUrl;
   const preferredHasFragment = !!preferredUrl && hasUrlFragment(preferredUrl);
@@ -727,7 +867,7 @@ function articleCandidate(
   const headline = stripHtml(entity.headline);
   const title = headline ?? stripHtml(entity.name);
   const titleField = headline ? "headline" : "name";
-  const resolved = resolveArticleUrls(entity, context, resolveReferences);
+  const resolved = resolveArticleUrls(entity, path, context, resolveReferences);
   const url = resolved.urls[0];
   if (!title || title.length > MAX_ARTICLE_TITLE || !url || (!allowProfileUrl && isAuthorProfileUrl(url))) {
     return undefined;
