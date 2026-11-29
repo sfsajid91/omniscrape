@@ -1753,5 +1753,106 @@ describe("confirmed authors array", () => {
       "a1@example.org",
       "a2@example.org",
     ]);
+
+    // Fragmentless individual @id + non-profile url must not bypass co-author conflict guard or break DOM reconciliation
+    for (const nonProfileUrl of [
+      "https://example.com/team",
+      "https://example.com/",
+      "https://example.com/news/story-1",
+    ]) {
+      const coauthorConflict = parseHtml({
+        pageUrl: "https://example.com/news/story-1",
+        html: ld({
+          "@type": "NewsArticle",
+          url: "https://example.com/news/story-1",
+          author: [
+            {
+              "@type": "Person",
+              "@id": "https://example.com/authors/alex",
+              name: "Alex Smith",
+              url: nonProfileUrl,
+              email: "a1@example.org",
+            },
+            {
+              "@type": "Person",
+              "@id": "https://example.com/authors/alex#a2",
+              name: "Alex Smith",
+              url: nonProfileUrl,
+              email: "a2@example.org",
+            },
+          ],
+        }),
+      });
+      expect(coauthorConflict.authors).toEqual([]);
+
+      const domReconcile = parseHtml({
+        pageUrl: "https://example.com/news/story-1",
+        html: `${ld({
+          "@type": "NewsArticle",
+          url: "https://example.com/news/story-1",
+          author: {
+            "@type": "Person",
+            "@id": "https://example.com/authors/alex",
+            name: "Alex Smith",
+            url: nonProfileUrl,
+            email: "alex@example.org",
+          },
+        })}<div class="byline"><a rel="author" href="https://example.com/authors/alex">Alex Smith</a></div>`,
+      });
+      expect(domReconcile.author).toMatchObject({ name: "Alex Smith", email: "alex@example.org" });
+      expect(domReconcile.authors).toHaveLength(1);
+      if (nonProfileUrl === "https://example.com/") {
+        expect(domReconcile.author.slug).toBe("alex");
+        expect(domReconcile.review).toEqual([]);
+      } else {
+        expect(domReconcile.review.every(({ reason }) => reason === "conflicting_value")).toBe(true);
+      }
+    }
+
+    const rootQueryFragmentlessMask = parseHtml({
+      pageUrl: "https://example.com/?p=123",
+      html: ld({
+        "@type": "NewsArticle",
+        url: "https://example.com/?p=123",
+        author: [
+          {
+            "@type": "Person",
+            "@id": "https://example.com/?author=42",
+            name: "Alex Smith",
+            url: "https://example.com/?p=123",
+            email: "a1@example.org",
+          },
+          {
+            "@type": "Person",
+            "@id": "https://example.com/?author=42#a2",
+            name: "Alex Smith",
+            url: "https://example.com/?p=123",
+            email: "a2@example.org",
+          },
+        ],
+      }),
+    });
+    expect(rootQueryFragmentlessMask.authors).toEqual([]);
+
+    const opaqueIdIndividualUrlOverride = parseHtml({
+      pageUrl: "https://example.com/news/story-1",
+      html: `${ld({
+        "@type": "NewsArticle",
+        url: "https://example.com/news/story-1",
+        author: {
+          "@type": "Person",
+          "@id": "https://example.com/entities/42",
+          name: "Alex Smith",
+          url: "https://example.com/authors/alex",
+          email: "alex@example.org",
+        },
+      })}<div class="byline"><a rel="author" href="https://example.com/authors/alex">Alex Smith</a></div>`,
+    });
+    expect(opaqueIdIndividualUrlOverride.author).toMatchObject({
+      name: "Alex Smith",
+      slug: "alex",
+      email: "alex@example.org",
+    });
+    expect(opaqueIdIndividualUrlOverride.review).toEqual([]);
   });
 });

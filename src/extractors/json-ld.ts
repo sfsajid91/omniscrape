@@ -288,13 +288,14 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
     const cached = personUrlInfoCache.get(id);
     if (cached) return cached;
     const urls = new Map<string, string>();
+    const requireIndividual = isFragmentlessIndividualId(id, context);
     let hasAnyUrl = false;
     for (const ref of references.get(id) ?? []) {
       if (!isRelatedPerson(ref.value)) continue;
       const url = httpUrl(ref.value.url, context.baseUrl);
       if (!url) continue;
       hasAnyUrl = true;
-      if (isProfileCandidateUrl(url, context)) {
+      if (isProfileCandidateUrl(url, context, requireIndividual)) {
         const key = comparableHttpUrl(url) ?? url;
         const existing = urls.get(key);
         if (!existing || (hasUrlFragment(existing) && (!hasUrlFragment(url) || url < existing))) {
@@ -764,8 +765,12 @@ function hasUrlFragment(url: string): boolean {
   }
 }
 
-function isProfileCandidateUrl(url: string, context: PageContext): boolean {
-  return !hasUrlFragment(url) || isIndividualProfileUrl(url, context);
+function isFragmentlessIndividualId(id: string | undefined, context: PageContext): boolean {
+  return !!id && /^https?:\/\//i.test(id) && !hasUrlFragment(id) && isIndividualProfileUrl(id, context);
+}
+
+function isProfileCandidateUrl(url: string, context: PageContext, requireIndividual = false): boolean {
+  return (!requireIndividual && !hasUrlFragment(url)) || isIndividualProfileUrl(url, context);
 }
 
 function personCandidate(
@@ -850,8 +855,9 @@ function personCandidate(
   const preferredHasFragment = !!preferredUrl && hasUrlFragment(preferredUrl);
   const identity = resolvedId ?? preferredUrl;
   const identityKind = resolvedId || preferredHasFragment ? "jsonld-id" : undefined;
+  const requireIndividual = isFragmentlessIndividualId(idUrl, context);
   const profileIdentity =
-    explicitUrl && isProfileCandidateUrl(explicitUrl, context)
+    explicitUrl && isProfileCandidateUrl(explicitUrl, context, requireIndividual)
       ? fallbackUrl &&
         hasUrlFragment(explicitUrl) &&
         !hasUrlFragment(fallbackUrl) &&

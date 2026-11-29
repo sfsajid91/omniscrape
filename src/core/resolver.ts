@@ -1003,13 +1003,7 @@ function resolveAuthors(
           }
         }
       }
-      if (
-        member.identityKind === "jsonld-id" &&
-        !hasIndividualClaimedUrl &&
-        id &&
-        /^https?:\/\//i.test(id) &&
-        id.includes("#")
-      ) {
+      if (member.identityKind === "jsonld-id" && !hasIndividualClaimedUrl && id && /^https?:\/\//i.test(id)) {
         const base = comparableHttpUrl(id);
         if (base && name && isIndividualProfileUrl(base, context)) {
           const claimKey = `${base}\0${name}`;
