@@ -4789,5 +4789,122 @@ describe("confirmed authors array", () => {
       });
       expect(res.author.name).toBe("Alice Editor");
     }
+
+    // @id-referenced ItemList NewsArticles neither leak as root current article on section pages nor crowd out a URL-less main article
+    const listedIdArticleNoLeak = parseHtml({
+      pageUrl: "https://example.com/section/news",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "ItemList",
+            itemListElement: [{ "@type": "ListItem", position: 1, item: { "@id": "#listed-art" } }],
+          },
+          {
+            "@type": "NewsArticle",
+            "@id": "#listed-art",
+            headline: "Listed Story",
+            mainEntityOfPage: { "@id": "#listed-page" },
+            author: { "@type": "Person", name: "Bob Listed", url: "https://example.com/authors/bob" },
+          },
+          { "@type": "WebPage", "@id": "#listed-page", name: "Listed Page" },
+        ],
+      }),
+    });
+    expect(listedIdArticleNoLeak.author.name).toBe("Unknown Author");
+
+    const listedIdArticleDoesNotCrowdMain = parseHtml({
+      pageUrl: "https://example.com/stories/story-a",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            headline: "Main Story A",
+            author: { "@type": "Person", name: "Alice Main", url: "https://example.com/authors/alice" },
+          },
+          {
+            "@type": "ItemList",
+            itemListElement: [{ "@type": "ListItem", position: 1, item: { "@id": "#related-1" } }],
+          },
+          {
+            "@type": "NewsArticle",
+            "@id": "#related-1",
+            url: "https://example.com/stories/story-b",
+            headline: "Related Story B",
+            author: { "@type": "Person", name: "Bob Related", url: "https://example.com/authors/bob" },
+          },
+        ],
+      }),
+    });
+    expect(listedIdArticleDoesNotCrowdMain.author.name).toBe("Alice Main");
+
+    // Split articleCandidate prefers explicit url over mainEntityOfPage regardless of fragment order
+    const splitArticleUrlPrecedence = parseHtml({
+      pageUrl: "https://example.com/stories/story-a",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "NewsArticle", "@id": "#art", headline: "Story A", mainEntityOfPage: { "@id": "#other-page" } },
+          {
+            "@id": "#art",
+            url: "https://example.com/stories/story-a",
+            author: { "@type": "Person", name: "Alice Main", url: "https://example.com/authors/alice" },
+          },
+          { "@type": "WebPage", "@id": "#other-page", url: "https://example.com/stories/story-b" },
+        ],
+      }),
+    });
+    expect(splitArticleUrlPrecedence.author.name).toBe("Alice Main");
+    expect(splitArticleUrlPrecedence.articles).toEqual([
+      { title: "Story A", url: "https://example.com/stories/story-a" },
+    ]);
+
+    // External CreativeWork url takes precedence over current-page mainEntityOfPage for editor role scoping
+    const externalWorkUrlPrecedence = parseHtml({
+      pageUrl: "https://example.com/authors/alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "Person", "@id": "#alice", name: "Alice Editor", url: "https://example.com/authors/alice" },
+          { "@type": "WebPage", "@id": "#webpage", url: "https://example.com/authors/alice" },
+          {
+            "@type": "CreativeWork",
+            url: "https://example.com/stories/story-b",
+            mainEntityOfPage: { "@id": "#webpage" },
+            editor: { "@id": "#alice" },
+          },
+        ],
+      }),
+    });
+    expect(externalWorkUrlPrecedence.author.name).toBe("Alice Editor");
+
+    // Array mainEntityOfPage and unresolved blank-node mainEntityOfPage preserve sole root article resolution
+    const arrayMainEntityArticle = parseHtml({
+      pageUrl: "https://example.com/stories/story-a",
+      html: ld({
+        "@context": "https://schema.org",
+        "@type": "NewsArticle",
+        headline: "Array MainEntity",
+        mainEntityOfPage: ["https://example.com/stories/story-a"],
+        author: { "@type": "Person", name: "Alice Array", url: "https://example.com/authors/alice" },
+      }),
+    });
+    expect(arrayMainEntityArticle.author.name).toBe("Alice Array");
+    expect(arrayMainEntityArticle.articles).toEqual([
+      { title: "Array MainEntity", url: "https://example.com/stories/story-a" },
+    ]);
+
+    const blankNodeMainEntityArticle = parseHtml({
+      pageUrl: "https://example.com/stories/story-a",
+      html: ld({
+        "@context": "https://schema.org",
+        "@type": "NewsArticle",
+        headline: "Blank MainEntity",
+        mainEntityOfPage: { "@id": "_:b0" },
+        author: { "@type": "Person", name: "Alice Blank", url: "https://example.com/authors/alice" },
+      }),
+    });
+    expect(blankNodeMainEntityArticle.author.name).toBe("Alice Blank");
   });
 });

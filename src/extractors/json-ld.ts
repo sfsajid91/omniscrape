@@ -348,17 +348,73 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
       articleGroupIds.add(id);
     }
   }
+  const breadcrumbGroupIds = new Set<string>();
+  for (const [id, group] of references) {
+    if (group.some((frag) => schemaTypes(frag.value["@type"]).has("BreadcrumbList"))) {
+      breadcrumbGroupIds.add(id);
+    }
+  }
+  const breadcrumbItemListExactPaths = new Set<string>();
+  const breadcrumbItemListPrefixes: string[] = [];
+  const itemListExactPaths = new Set<string>();
+  const itemListPrefixes: string[] = [];
+  const markItemListSubtree = (path: string) => {
+    if (itemListExactPaths.has(path)) return;
+    itemListExactPaths.add(path);
+    itemListPrefixes.push(`${path}.`, `${path}[`);
+  };
+  for (const container of itemListContainers) {
+    if (subordinateLiveBlogPaths.has(container.path)) continue;
+    const cTypes = schemaTypes(container.value["@type"]);
+    const rawCId = text(container.value["@id"]);
+    const resolvedCId = rawCId ? resolveId(rawCId, context, scriptPathOf(container.path)) : undefined;
+    const isBreadcrumb =
+      cTypes.has("BreadcrumbList") || (resolvedCId !== undefined && breadcrumbGroupIds.has(resolvedCId));
+    const listPath = `${container.path}.itemListElement`;
+    if (isBreadcrumb) {
+      breadcrumbItemListExactPaths.add(listPath);
+      breadcrumbItemListPrefixes.push(`${listPath}.`, `${listPath}[`);
+      continue;
+    }
+    markItemListSubtree(listPath);
+    for (const element of getLinked(container.value.itemListElement, listPath)) {
+      if (element.path === container.path || subordinateLiveBlogPaths.has(element.path)) continue;
+      markItemListSubtree(element.path);
+      if (element.value.item !== undefined) {
+        for (const linkedItem of getLinked(element.value.item, `${element.path}.item`)) {
+          if (linkedItem.path === container.path || subordinateLiveBlogPaths.has(linkedItem.path)) continue;
+          markItemListSubtree(linkedItem.path);
+        }
+      }
+    }
+  }
+  const longestPathMatch = (path: string, exact: Set<string>, prefixes: string[]): number => {
+    let best = exact.has(path) ? path.length : 0;
+    for (const prefix of prefixes) {
+      if (path.startsWith(prefix) && prefix.length > best) best = prefix.length;
+    }
+    return best;
+  };
+  const isInNonBreadcrumbItemList = (frag: IndexedEntity): boolean => {
+    if (itemListExactPaths.size === 0 && itemListPrefixes.length === 0) return false;
+    const itemListLen = longestPathMatch(frag.path, itemListExactPaths, itemListPrefixes);
+    if (itemListLen === 0) return false;
+    return itemListLen > longestPathMatch(frag.path, breadcrumbItemListExactPaths, breadcrumbItemListPrefixes);
+  };
   const rootArticleKeys = new Set<string>();
   for (const item of entities) {
     if (subordinateLiveBlogPaths.has(item.path) || !rootPaths.has(item.path)) continue;
     const rawId = text(item.value["@id"]);
     const resolvedId = rawId ? resolveId(rawId, context, scriptPathOf(item.path)) : undefined;
+    const itemFrags = resolvedId ? (references.get(resolvedId) ?? [item]) : [item];
+    if (itemFrags.some(isInNonBreadcrumbItemList)) continue;
     if (isArticleType(schemaTypes(item.value["@type"])) || (resolvedId && articleGroupIds.has(resolvedId))) {
       rootArticleKeys.add(entityKey(item.value, item.path, context));
     }
   }
   for (const id of articleGroupIds) {
     const group = references.get(id) ?? [];
+    if (group.some(isInNonBreadcrumbItemList)) continue;
     if (group.some((frag) => !subordinateLiveBlogPaths.has(frag.path) && rootPaths.has(frag.path))) {
       rootArticleKeys.add(id);
     }
@@ -545,59 +601,6 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
     }
     return false;
   };
-  const breadcrumbGroupIds = new Set<string>();
-  for (const [id, group] of references) {
-    if (group.some((frag) => schemaTypes(frag.value["@type"]).has("BreadcrumbList"))) {
-      breadcrumbGroupIds.add(id);
-    }
-  }
-  const breadcrumbItemListExactPaths = new Set<string>();
-  const breadcrumbItemListPrefixes: string[] = [];
-  const itemListExactPaths = new Set<string>();
-  const itemListPrefixes: string[] = [];
-  const markItemListSubtree = (path: string) => {
-    if (itemListExactPaths.has(path)) return;
-    itemListExactPaths.add(path);
-    itemListPrefixes.push(`${path}.`, `${path}[`);
-  };
-  for (const container of itemListContainers) {
-    if (subordinateLiveBlogPaths.has(container.path)) continue;
-    const cTypes = schemaTypes(container.value["@type"]);
-    const rawCId = text(container.value["@id"]);
-    const resolvedCId = rawCId ? resolveId(rawCId, context, scriptPathOf(container.path)) : undefined;
-    const isBreadcrumb =
-      cTypes.has("BreadcrumbList") || (resolvedCId !== undefined && breadcrumbGroupIds.has(resolvedCId));
-    const listPath = `${container.path}.itemListElement`;
-    if (isBreadcrumb) {
-      breadcrumbItemListExactPaths.add(listPath);
-      breadcrumbItemListPrefixes.push(`${listPath}.`, `${listPath}[`);
-      continue;
-    }
-    markItemListSubtree(listPath);
-    for (const element of getLinked(container.value.itemListElement, listPath)) {
-      if (element.path === container.path || subordinateLiveBlogPaths.has(element.path)) continue;
-      markItemListSubtree(element.path);
-      if (element.value.item !== undefined) {
-        for (const linkedItem of getLinked(element.value.item, `${element.path}.item`)) {
-          if (linkedItem.path === container.path || subordinateLiveBlogPaths.has(linkedItem.path)) continue;
-          markItemListSubtree(linkedItem.path);
-        }
-      }
-    }
-  }
-  const longestPathMatch = (path: string, exact: Set<string>, prefixes: string[]): number => {
-    let best = exact.has(path) ? path.length : 0;
-    for (const prefix of prefixes) {
-      if (path.startsWith(prefix) && prefix.length > best) best = prefix.length;
-    }
-    return best;
-  };
-  const isInNonBreadcrumbItemList = (frag: IndexedEntity): boolean => {
-    if (itemListExactPaths.size === 0 && itemListPrefixes.length === 0) return false;
-    const itemListLen = longestPathMatch(frag.path, itemListExactPaths, itemListPrefixes);
-    if (itemListLen === 0) return false;
-    return itemListLen > longestPathMatch(frag.path, breadcrumbItemListExactPaths, breadcrumbItemListPrefixes);
-  };
   for (const item of roleBearingObjects) {
     if (subordinateLiveBlogPaths.has(item.path)) continue;
     const types = schemaTypes(item.value["@type"]);
@@ -605,11 +608,12 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
     const resolvedItemId = rawItemId ? resolveId(rawItemId, context, scriptPathOf(item.path)) : undefined;
     if (isArticleType(types) || (resolvedItemId && articleGroupIds.has(resolvedItemId))) continue;
     const itemFragments = resolvedItemId ? (references.get(resolvedItemId) ?? [item]) : [item];
-    const explicitItemUrls: string[] = [];
+    const directItemUrls: string[] = [];
+    const fallbackItemUrls: string[] = [];
     const itemIdUrls: string[] = [];
     for (const frag of itemFragments) {
       const fragUrl = httpUrl(frag.value.url, context.baseUrl);
-      if (fragUrl) explicitItemUrls.push(fragUrl);
+      if (fragUrl) directItemUrls.push(fragUrl);
       const rawMainList = Array.isArray(frag.value.mainEntityOfPage)
         ? frag.value.mainEntityOfPage.slice(0, MAX_ARRAY_ITEMS)
         : frag.value.mainEntityOfPage !== undefined && frag.value.mainEntityOfPage !== null
@@ -628,11 +632,11 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
             }
           }
           if (refUrls.length > 0) {
-            explicitItemUrls.push(...refUrls);
+            fallbackItemUrls.push(...refUrls);
           } else {
             const direct = httpIdUrl(trimmed, context.baseUrl);
             if (direct && (!hasUrlFragment(direct) || !isPageScopeUrl(direct, context))) {
-              explicitItemUrls.push(direct);
+              fallbackItemUrls.push(direct);
             }
           }
         } else if (isRecord(rawMain)) {
@@ -648,11 +652,11 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
             }
           }
           if (mainUrls.length > 0) {
-            explicitItemUrls.push(...mainUrls);
+            fallbackItemUrls.push(...mainUrls);
           } else {
             const directIdUrl = httpIdUrl(rawRefId, context.baseUrl);
             if (directIdUrl && (!hasUrlFragment(directIdUrl) || !isPageScopeUrl(directIdUrl, context))) {
-              explicitItemUrls.push(directIdUrl);
+              fallbackItemUrls.push(directIdUrl);
             }
           }
         }
@@ -660,11 +664,12 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
       const fragIdUrl = httpIdUrl(frag.value["@id"], context.baseUrl);
       if (fragIdUrl) itemIdUrls.push(fragIdUrl);
     }
+    const effectiveItemUrls = directItemUrls.length > 0 ? directItemUrls : fallbackItemUrls;
     const hasFragmentlessPageId = itemIdUrls.some((url) => !hasUrlFragment(url) && isPageScopeUrl(url, context));
     const inItemList = itemFragments.some(isInNonBreadcrumbItemList);
     const isExternalRoleContainer =
-      explicitItemUrls.length > 0
-        ? !explicitItemUrls.some((url) => isPageScopeUrl(url, context))
+      effectiveItemUrls.length > 0
+        ? !effectiveItemUrls.some((url) => isPageScopeUrl(url, context))
         : hasFragmentlessPageId
           ? false
           : inItemList || (itemIdUrls.length > 0 && !itemIdUrls.some((url) => isPageScopeUrl(url, context)));
@@ -1191,48 +1196,69 @@ function resolveArticleUrls(
   if (rawMain === undefined || rawMain === null) {
     return { explicit: false, urls: [] };
   }
-  if (typeof rawMain === "string") {
-    const trimmed = rawMain.trim();
-    if (!trimmed) return { explicit: false, urls: [] };
-    const urls: string[] = [];
-    const refId = resolveId(trimmed, context, scriptPathOf(path));
-    if (refId) {
-      for (const ref of resolveReferences(refId)) {
-        const refUrl = httpUrl(ref.value.url, context.baseUrl);
-        if (refUrl && !urls.includes(refUrl)) urls.push(refUrl);
+  const rawMainItems = Array.isArray(rawMain) ? rawMain.slice(0, MAX_ARRAY_ITEMS) : [rawMain];
+  const urls: string[] = [];
+  let field: string | undefined;
+  let explicit = false;
+  for (const item of rawMainItems) {
+    if (typeof item === "string") {
+      const trimmed = item.trim();
+      if (!trimmed) continue;
+      const itemUrls: string[] = [];
+      const refId = resolveId(trimmed, context, scriptPathOf(path));
+      if (refId) {
+        for (const ref of resolveReferences(refId)) {
+          const refUrl = httpUrl(ref.value.url, context.baseUrl);
+          if (refUrl && !itemUrls.includes(refUrl)) itemUrls.push(refUrl);
+        }
       }
-    }
-    if (urls.length === 0) {
-      if (trimmed.startsWith("#")) return { explicit: false, urls: [] };
-      const direct = httpIdUrl(trimmed, context.baseUrl);
-      if (direct) urls.push(direct);
-    }
-    return { explicit: true, urls, field: "mainEntityOfPage" };
-  }
-  if (isRecord(rawMain)) {
-    const urls: string[] = [];
-    const rawMainUrl = typeof rawMain.url === "string" && rawMain.url.trim() === "" ? undefined : rawMain.url;
-    const directUrl = httpUrl(rawMainUrl, context.baseUrl);
-    if (directUrl) urls.push(directUrl);
-    const rawRefId = text(rawMain["@id"]);
-    const refId = rawRefId ? resolveId(rawRefId, context, scriptPathOf(path)) : undefined;
-    if (refId) {
-      for (const ref of resolveReferences(refId)) {
-        const refUrl = httpUrl(ref.value.url, context.baseUrl);
-        if (refUrl && !urls.includes(refUrl)) urls.push(refUrl);
+      if (itemUrls.length === 0) {
+        if (trimmed.startsWith("#") || /^(?:urn:|tag:|did:|doi:|_:)/i.test(trimmed)) continue;
+        explicit = true;
+        const direct = httpIdUrl(trimmed, context.baseUrl);
+        if (direct) itemUrls.push(direct);
+      } else {
+        explicit = true;
       }
+      if (!field && itemUrls.length > 0) field = "mainEntityOfPage";
+      for (const u of itemUrls) {
+        if (!urls.includes(u)) urls.push(u);
+      }
+    } else if (isRecord(item)) {
+      const itemUrls: string[] = [];
+      const rawItemUrl = typeof item.url === "string" && item.url.trim() === "" ? undefined : item.url;
+      const directUrl = httpUrl(rawItemUrl, context.baseUrl);
+      if (directUrl) itemUrls.push(directUrl);
+      const rawRefId = text(item["@id"]);
+      const trimmedRefId = rawRefId?.trim();
+      const refId = trimmedRefId ? resolveId(trimmedRefId, context, scriptPathOf(path)) : undefined;
+      if (refId) {
+        for (const ref of resolveReferences(refId)) {
+          const refUrl = httpUrl(ref.value.url, context.baseUrl);
+          if (refUrl && !itemUrls.includes(refUrl)) itemUrls.push(refUrl);
+        }
+      }
+      const isNonHttpOrFragmentRef =
+        trimmedRefId !== undefined &&
+        (trimmedRefId.startsWith("#") || /^(?:urn:|tag:|did:|doi:|_:)/i.test(trimmedRefId));
+      if (itemUrls.length === 0 && trimmedRefId && !isNonHttpOrFragmentRef) {
+        const directIdUrl = httpIdUrl(trimmedRefId, context.baseUrl);
+        if (directIdUrl) itemUrls.push(directIdUrl);
+      }
+      if (itemUrls.length > 0 || rawItemUrl !== undefined || (trimmedRefId && !isNonHttpOrFragmentRef)) {
+        explicit = true;
+      }
+      if (!field && itemUrls.length > 0) {
+        field = rawItemUrl ? "mainEntityOfPage.url" : item["@id"] ? "mainEntityOfPage.@id" : "mainEntityOfPage";
+      }
+      for (const u of itemUrls) {
+        if (!urls.includes(u)) urls.push(u);
+      }
+    } else if (item !== undefined && item !== null) {
+      explicit = true;
     }
-    if (urls.length === 0 && rawRefId && !rawRefId.trim().startsWith("#")) {
-      const directIdUrl = httpIdUrl(rawRefId, context.baseUrl);
-      if (directIdUrl) urls.push(directIdUrl);
-    }
-    if (urls.length === 0 && !rawMainUrl && rawRefId?.trim().startsWith("#")) {
-      return { explicit: false, urls: [] };
-    }
-    const field = rawMainUrl ? "mainEntityOfPage.url" : rawMain["@id"] ? "mainEntityOfPage.@id" : "mainEntityOfPage";
-    return { explicit: true, urls, field };
   }
-  return { explicit: true, urls: [] };
+  return explicit ? { explicit: true, urls, field: field ?? "mainEntityOfPage" } : { explicit: false, urls: [] };
 }
 
 function isCurrentArticle(
@@ -1440,8 +1466,10 @@ function articleCandidate(
   const candidates = fragments?.length ? fragments : [{ value: entity, path }];
   let title: string | undefined;
   let titlePath: string | undefined;
-  let url: string | undefined;
-  let urlPath: string | undefined;
+  let directUrl: string | undefined;
+  let directUrlPath: string | undefined;
+  let fallbackUrl: string | undefined;
+  let fallbackUrlPath: string | undefined;
   let publishedAt: string | undefined;
   let publishedPath: string | undefined;
   for (const fragment of candidates) {
@@ -1453,11 +1481,16 @@ function articleCandidate(
         titlePath = `${fragment.path}.${headline ? "headline" : "name"}`;
       }
     }
-    if (!url) {
+    if (!directUrl) {
       const resolved = resolveArticleUrls(fragment.value, fragment.path, context, resolveReferences);
       if (resolved.urls[0]) {
-        url = resolved.urls[0];
-        urlPath = `${fragment.path}.${resolved.field ?? "mainEntityOfPage"}`;
+        if (resolved.field === "url") {
+          directUrl = resolved.urls[0];
+          directUrlPath = `${fragment.path}.url`;
+        } else if (!fallbackUrl) {
+          fallbackUrl = resolved.urls[0];
+          fallbackUrlPath = `${fragment.path}.${resolved.field ?? "mainEntityOfPage"}`;
+        }
       }
     }
     if (!publishedAt) {
@@ -1468,6 +1501,8 @@ function articleCandidate(
       }
     }
   }
+  const url = directUrl ?? fallbackUrl;
+  const urlPath = directUrl ? directUrlPath : fallbackUrlPath;
   if (!title || title.length > MAX_ARTICLE_TITLE || !url || (!allowProfileUrl && isAuthorProfileUrl(url))) {
     return undefined;
   }
