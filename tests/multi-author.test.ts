@@ -4081,5 +4081,116 @@ describe("confirmed authors array", () => {
       }),
     });
     expect(splitOrgPublisher.editorial.publisher).toBe("Daily News");
+
+    // Split givenName + familyName synthesizes full name without matching isolated surname to publisher; familyName-only reports .familyName
+    const splitGivenFamilyNoFalsePubMatch = parseHtml({
+      pageUrl: "https://example.com/authors/steve-forbes",
+      html: `<meta name="author" content="Steve Forbes">${ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/story-1",
+            headline: "S1",
+            publisher: { "@type": "Organization", name: "Forbes" },
+            author: { "@id": "#steve" },
+          },
+          { "@type": "Person", "@id": "#steve", givenName: "Steve", url: "https://example.com/authors/steve-forbes" },
+          { "@id": "#steve", familyName: "Forbes" },
+        ],
+      })}`,
+    });
+    expect(splitGivenFamilyNoFalsePubMatch.issues).toEqual([]);
+
+    const familyOnlyPubMatch = parseHtml({
+      pageUrl: "https://example.com/authors/forbes",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/story-1",
+            headline: "S1",
+            publisher: { "@type": "Organization", name: "Forbes" },
+            author: { "@id": "#f" },
+          },
+          { "@type": "Person", "@id": "#f", familyName: "Forbes", url: "https://example.com/authors/forbes" },
+        ],
+      }),
+    });
+    expect(familyOnlyPubMatch.author.name).toBe("Unknown Author");
+    expect(familyOnlyPubMatch.issues[0]?.sourcePath).toBe("script[0].@graph[1].familyName");
+
+    // Untyped intermediate objects inside @id-referenced or inline liveBlogUpdate still mark their authors subordinate
+    for (const graph of [
+      [
+        {
+          "@type": "LiveBlogPosting",
+          url: "https://news.example/live-1",
+          headline: "Live 1",
+          liveBlogUpdate: [{ "@id": "#u1" }],
+        },
+        { "@type": "BlogPosting", "@id": "#u1", headline: "U1", hasPart: { author: { "@id": "#alice" } } },
+        { "@type": "Person", "@id": "#alice", name: "Alice Updater", url: "https://news.example/category/tech" },
+      ],
+      [
+        {
+          "@type": "LiveBlogPosting",
+          url: "https://news.example/live-1",
+          headline: "Live 1",
+          liveBlogUpdate: [{ headline: "U1", hasPart: { author: "#alice" } }],
+        },
+        { "@type": "Person", "@id": "#alice", name: "Alice Updater", url: "https://news.example/category/tech" },
+      ],
+    ]) {
+      const res = parseHtml({
+        pageUrl: "https://news.example/category/tech",
+        html: ld({ "@context": "https://schema.org", "@graph": graph }),
+      });
+      expect(res.author.name).toBe("Unknown Author");
+    }
+
+    // WebPage.mainEntity targeting a Person defined inline inside liveBlogUpdate still resolves
+    const webPageMainEntityInLiveBlog = parseHtml({
+      pageUrl: "https://example.com/about-alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "WebPage", url: "https://example.com/about-alice", mainEntity: { "@id": "#alice" } },
+          {
+            "@type": "LiveBlogPosting",
+            url: "https://example.com/live-1",
+            headline: "Live 1",
+            liveBlogUpdate: [
+              {
+                "@type": "BlogPosting",
+                headline: "U1",
+                author: {
+                  "@type": "Person",
+                  "@id": "#alice",
+                  name: "Alice Reporter",
+                  url: "https://example.com/about-alice",
+                },
+              },
+            ],
+          },
+        ],
+      }),
+    });
+    expect(webPageMainEntityInLiveBlog.author.name).toBe("Alice Reporter");
+
+    // Split Organization referenced as NewsArticle.author is rejected by isRelatedPerson
+    const splitOrgAsAuthor = parseHtml({
+      pageUrl: "https://example.com/story-1",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "NewsArticle", url: "https://example.com/story-1", headline: "Story", author: { "@id": "#org" } },
+          { "@type": "Organization", "@id": "#org" },
+          { "@id": "#org", name: "Acme News Corp" },
+        ],
+      }),
+    });
+    expect(splitOrgAsAuthor.author.name).toBe("Unknown Author");
   });
 });
