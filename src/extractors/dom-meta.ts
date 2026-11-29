@@ -1221,7 +1221,10 @@ function unmarkedLinkedBylines(
           : !/^(?:,\s*(?:and|&)?|\||and|&)$/i.test(preceding))
       )
         continue;
-      if (splitBylineNames(anchorText).length === 0) continue;
+      if (splitBylineNames(anchorText).length === 0) {
+        previousEnd = position + anchorText.length;
+        continue;
+      }
       const name = personName(anchorText);
       if (!name) continue;
       previousEnd = position + anchorText.length;

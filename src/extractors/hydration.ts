@@ -85,6 +85,7 @@ export function extractHydrationData(context: PageContext): HydrationResult {
   const recoveredFlightPrograms = new Map<string, AstNode>();
   const sources: Source[] = [];
   const rawTruncated: Array<{ source: string; path: string; value: unknown }> = [];
+  const evaluationIssues = new Set<string>();
   const budget: StaticEvalBudget = {
     nodes: 0,
     maxNodes: context.limits.maxDecodeNodes,
@@ -101,14 +102,21 @@ export function extractHydrationData(context: PageContext): HydrationResult {
     correlateQuintypeCollectionEntities(root.value, root.path, sourceName, context, result);
   };
   const evaluateAndRecord = (initializer: AstNode, path: string, sourcePath: string, sourceName: string): void => {
-    if (budget.nodes > budget.maxNodes || budget.parsedBytes > budget.maxParsedBytes) return;
+    const evalBudget: StaticEvalBudget = { ...budget };
     try {
-      const value = evaluateStatic(initializer, new Map(), 0, budget);
+      const value = evaluateStatic(initializer, new Map(), 0, evalBudget);
+      budget.nodes = evalBudget.nodes;
+      budget.parsedBytes = evalBudget.parsedBytes;
       if (sourceName === "quintype-loaded") addQuintype(value, path, sourceName);
       else add(value, path, sourceName);
     } catch (error) {
+      budget.parsedBytes = evalBudget.parsedBytes;
       if (error instanceof StaticEvalLimitError) {
-        context.issues.push({ sourcePath, message: error.message });
+        const issueKey = `${sourcePath}\0${error.message}`;
+        if (!evaluationIssues.has(issueKey)) {
+          evaluationIssues.add(issueKey);
+          context.issues.push({ sourcePath, message: error.message });
+        }
         if (context.includeRawHydration) {
           rawTruncated.push({ source: sourceName, path, value: "[Truncated]" });
         }
@@ -387,7 +395,8 @@ function collect(
       seen.set(value, contexts);
     }
     const visitKey = `${contextKey}:${AUTHOR_KEYS.has(parentKey ?? "") ? parentKey : ""}`;
-    if (contexts.has(visitKey)) continue;
+    const duplicate = contexts.has(visitKey);
+    if (duplicate && (!explicitAuthorPath || Array.isArray(value))) continue;
     contexts.add(visitKey);
     if (Array.isArray(value)) {
       const remaining = Math.max(0, budget.maxNodes - budget.nodes - stack.length);
@@ -520,6 +529,7 @@ function collect(
           inPost && candidate.primary && !nonPrimary && !inCollection,
         );
     }
+    if (duplicate) continue;
     if (!nonPrimary && (!inCollection || inAuthorCollection)) collectEditorial(obj, path, source, out, seenEditorial);
     const isQuintypeCollection = isQuintype && obj.type === "collection";
     if (isQuintypeCollection) addArticles(obj, path, source, context, out);

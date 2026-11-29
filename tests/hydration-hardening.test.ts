@@ -178,7 +178,7 @@ describe("Issue #15 hydration & Flight hardening", () => {
       expect(varQt.author).toMatchObject({ name: "Var Quintype Writer", id: "qt-9" });
     });
 
-    test("shares a single maxDecodeNodes budget across static evaluation and hydration traversal", () => {
+    test("retains independent hydration after a static initializer exceeds its node limit", () => {
       const padding = Array.from({ length: 20 }, (_, i) => `"k${i}": ${i}`).join(", ");
       const html =
         `<script>window.__INITIAL_STATE__ = { ${padding} };</script>` +
@@ -187,7 +187,7 @@ describe("Issue #15 hydration & Flight hardening", () => {
         })}</script>`;
 
       const result = parseHtml({ html, pageUrl: storyUrl, maxDecodeNodes: 10 });
-      expect(result.author.name).toBe("Unknown Author");
+      expect(result.author.name).toBe("Second Source Writer");
       expect(result.issues.some(({ message }) => message === "Hydration traversal limit exceeded")).toBe(true);
     });
   });

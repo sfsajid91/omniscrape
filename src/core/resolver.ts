@@ -166,28 +166,21 @@ function sameIdentity(a: AuthorCandidate, b: AuthorCandidate): boolean {
   }
 }
 
-// An alias must not join different graph entities through a shared profile URL.
+// Weak aliases may connect only one explicit identity on either side.
 function unambiguousMatches(anchor: AuthorCandidate, candidates: AuthorCandidate[]): AuthorCandidate[] {
   const matches = candidates.filter((candidate) => sameIdentity(anchor, candidate));
-  if (anchor.identityKind === "jsonld-id" && anchor.profileIdentity) {
-    const alias = comparableHttpUrl(anchor.profileIdentity);
-    const ids = new Set(
-      candidates
-        .filter(
-          (candidate) =>
-            candidate.identityKind === "jsonld-id" &&
-            candidate.profileIdentity &&
-            comparableHttpUrl(candidate.profileIdentity) === alias,
-        )
-        .map(candidateIdentity),
+  return matches.filter((candidate) => {
+    if (candidateIdentity(anchor) === candidateIdentity(candidate)) return true;
+    const connected = candidates.filter((other) => sameIdentity(anchor, other) || sameIdentity(candidate, other));
+    const graphIds = new Set(connected.filter((item) => item.identityKind === "jsonld-id").map(candidateIdentity));
+    const urls = new Set(
+      connected.flatMap((item) => {
+        const url = item.identityKind === "jsonld-id" ? item.profileIdentity : candidateIdentity(item);
+        return url && /^https?:\/\//i.test(url) ? [comparableHttpUrl(url)] : [];
+      }),
     );
-    if (ids.size > 1) return matches.filter((candidate) => candidate.identityKind === "jsonld-id");
-  }
-  const graphIds = new Set(
-    matches.filter((candidate) => candidate.identityKind === "jsonld-id").map(candidateIdentity),
-  );
-  if (graphIds.size <= 1 || anchor.identityKind === "jsonld-id") return matches;
-  return matches.filter((candidate) => candidate.identityKind !== "jsonld-id");
+    return graphIds.size <= 1 && urls.size <= 1;
+  });
 }
 
 const GENERIC_BYLINE_NAMES = new Set(["staff reporter", "staff writer", "newsroom", "news desk", "editorial staff"]);
@@ -238,8 +231,12 @@ function reviewValuesCompatible(left: AuthorCandidate, right: AuthorCandidate): 
   });
 }
 
-function consolidateReview(context: PageContext, candidates: ReviewCandidate[]): ReviewAuthor[] {
-  const pool = candidates.map(({ candidate }) => candidate);
+function consolidateReview(
+  context: PageContext,
+  candidates: ReviewCandidate[],
+  pool: AuthorCandidate[],
+): ReviewAuthor[] {
+  const identityPool = [...pool, ...candidates.map(({ candidate }) => candidate)];
   const groups: Array<{
     reason: ReviewAuthor["reason"];
     candidates: AuthorCandidate[];
@@ -247,7 +244,7 @@ function consolidateReview(context: PageContext, candidates: ReviewCandidate[]):
     provenance: ProvenanceItem[];
   }> = [];
   for (const { candidate, reason } of candidates) {
-    const identityMatches = new Set(unambiguousMatches(candidate, pool));
+    const identityMatches = new Set(unambiguousMatches(candidate, identityPool));
     const group = groups.find(
       (item) =>
         item.reason === reason &&
@@ -315,18 +312,19 @@ function resolveAuthor(
   const anchor = primary[0];
   const anchorRank = anchor ? rank(anchor, primary) : -1;
   const strongest = anchor ? primary.filter((candidate) => rank(candidate, primary) === anchorRank) : [];
+  const identityMatches = new Set(anchor ? unambiguousMatches(anchor, candidates) : []);
   const ambiguous =
     !!anchor &&
     strongest.some(
       (candidate) =>
         !sameName(anchor.profile.name, candidate.profile.name) ||
-        (!sameIdentity(anchor, candidate) && !!anchor.identity && !!candidate.identity),
+        (!!anchor.identity && !!candidate.identity && !identityMatches.has(candidate)),
     );
   const reviewCandidates: ReviewCandidate[] = [];
   const addReview = (candidate: AuthorCandidate, reason: ReviewAuthor["reason"]) => {
     reviewCandidates.push({ candidate, reason });
   };
-  const flushReview = () => review.push(...consolidateReview(context, reviewCandidates));
+  const flushReview = () => review.push(...consolidateReview(context, reviewCandidates, candidates));
   if (!anchor || ambiguous) {
     for (const candidate of named) addReview(candidate, ambiguous ? "ambiguous_identity" : "different_identity");
     flushReview();
@@ -334,7 +332,6 @@ function resolveAuthor(
   }
 
   const matching: AuthorCandidate[] = [];
-  const identityMatches = new Set(unambiguousMatches(anchor, candidates));
   for (const candidate of candidates) {
     if (
       identityMatches.has(candidate) &&
@@ -567,7 +564,11 @@ function resolveAuthors(
       bestIdentities = count;
     }
   }
-  if (!first || groups.some((members) => !membershipsAgree(first!, members))) return [];
+  if (
+    !first ||
+    groups.some((members, index) => groups.slice(index + 1).some((other) => !membershipsAgree(members, other)))
+  )
+    return [];
   if (!containsStrongest(first, strongest)) return [];
   const authors: AuthorProfile[] = [];
   const coAuthorProvenance: ProvenanceItem[] = [];

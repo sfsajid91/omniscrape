@@ -437,28 +437,67 @@ export function parseFlightRecords(
   }
 
   const origins = new WeakMap<object, string>();
-  const memo = new Map<string, Map<number, unknown>>();
+  const memo = new Map<string, { value: unknown; height: number }>();
+  const partial = new Map<string, Map<number, unknown>>();
+  let depthTruncations = 0;
+  let peakDepth = 0;
+  let incomplete = 0;
   const active = new Map<string, unknown>();
   const resolving = new Set<string>();
   let nodes = 0;
   let limited = false;
+  function exhausted(): boolean {
+    if (nodes < context.limits.maxDecodeNodes) return false;
+    limited = true;
+    incomplete++;
+    return true;
+  }
   function resolveRecord(id: string, depth: number): unknown {
     const normalizedId = id.toLowerCase();
-    if (resolving.has(normalizedId)) return active.get(normalizedId);
+    if (resolving.has(normalizedId)) {
+      incomplete++;
+      return active.get(normalizedId);
+    }
+    const partialAtDepth = partial.get(normalizedId);
+    if (partialAtDepth?.has(depth)) {
+      depthTruncations++;
+      peakDepth = Math.max(peakDepth, context.limits.maxDecodeDepth + 1);
+      return partialAtDepth.get(depth);
+    }
     const cached = memo.get(normalizedId);
-    if (cached?.has(depth)) return cached.get(depth);
+    if (cached && depth + cached.height <= context.limits.maxDecodeDepth) {
+      peakDepth = Math.max(peakDepth, depth + cached.height);
+      return cached.value;
+    }
+    const previousPeak = peakDepth;
+    peakDepth = depth;
+    const previousIncomplete = incomplete;
+    const previousTruncations = depthTruncations;
     const remember = (value: unknown) => {
-      let entries = memo.get(normalizedId);
-      if (!entries) {
-        entries = new Map();
-        memo.set(normalizedId, entries);
+      const height = peakDepth - depth;
+      peakDepth = Math.max(previousPeak, peakDepth);
+      if (incomplete === previousIncomplete) {
+        if (depthTruncations === previousTruncations) memo.set(normalizedId, { value, height });
+        else {
+          let entries = partial.get(normalizedId);
+          if (!entries) {
+            entries = new Map();
+            partial.set(normalizedId, entries);
+          }
+          entries.set(depth, value);
+        }
       }
-      entries.set(depth, value);
     };
     const record = recordsById.get(normalizedId);
-    if (!record) return undefined;
+    if (!record) {
+      peakDepth = Math.max(previousPeak, peakDepth);
+      return undefined;
+    }
     if (++nodes > context.limits.maxDecodeNodes || depth > context.limits.maxDecodeDepth) {
       limited = true;
+      if (nodes > context.limits.maxDecodeNodes) incomplete++;
+      else depthTruncations++;
+      peakDepth = Math.max(previousPeak, peakDepth);
       return undefined;
     }
     if (record.isText) {
@@ -471,6 +510,7 @@ export function parseFlightRecords(
       resolving.add(normalizedId);
       origins.set(output, record.path);
       for (let i = 0; i < record.value.length; i++) {
+        if (exhausted()) break;
         output.push(resolveValue(record.value[i], `${record.path}[${i}]`, depth + 1));
       }
       resolving.delete(normalizedId);
@@ -484,6 +524,7 @@ export function parseFlightRecords(
       resolving.add(normalizedId);
       origins.set(output, record.path);
       for (const [key, child] of Object.entries(record.value)) {
+        if (exhausted()) break;
         output[key] = resolveValue(child, `${record.path}.${key}`, depth + 1);
       }
       resolving.delete(normalizedId);
@@ -498,8 +539,11 @@ export function parseFlightRecords(
     return value;
   }
   function resolveValue(value: unknown, path: string, depth: number): unknown {
+    peakDepth = Math.max(peakDepth, depth);
     if (++nodes > context.limits.maxDecodeNodes || depth > context.limits.maxDecodeDepth) {
       limited = true;
+      if (nodes > context.limits.maxDecodeNodes) incomplete++;
+      else depthTruncations++;
       return undefined;
     }
     if (typeof value === "string") {
@@ -517,6 +561,7 @@ export function parseFlightRecords(
       const output: unknown[] = [];
       origins.set(output, path);
       for (let i = 0; i < value.length; i++) {
+        if (exhausted()) break;
         output.push(resolveValue(value[i], `${path}[${i}]`, depth + 1));
       }
       return output;
@@ -525,6 +570,7 @@ export function parseFlightRecords(
       const output: Record<string, unknown> = {};
       origins.set(output, path);
       for (const [key, child] of Object.entries(value)) {
+        if (exhausted()) break;
         output[key] = resolveValue(child, `${path}.${key}`, depth + 1);
       }
       return output;

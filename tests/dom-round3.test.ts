@@ -21,6 +21,11 @@ describe("DOM attribution regressions", () => {
       "Alice Lee",
       "Bob Jones",
     ]);
+    expect(
+      names(
+        '<p>By <a href="/authors/alice">Alice Lee</a>, <a href="/jobs/editor">Senior Editor</a> and <a href="/authors/bob">Bob Jones</a></p>',
+      ),
+    ).toEqual(["Alice Lee", "Bob Jones"]);
   });
   test("ignores organization-only labels", () => {
     for (const label of ["Reported by", "Edited by"]) {
