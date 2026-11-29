@@ -265,7 +265,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
     const urls = new Map<string, string>();
     for (const ref of references.get(id) ?? []) {
       const url = httpUrl(ref.value.url, context.baseUrl);
-      if (url) {
+      if (url && isProfileCandidateUrl(url)) {
         const key = comparableHttpUrl(url) ?? url;
         if (!urls.has(key)) urls.set(key, url);
       }
@@ -601,6 +601,14 @@ function entityKey(entity: Entity, path: string, context: PageContext): string {
   return id ? (resolveId(id, context) ?? id) : path;
 }
 
+function isProfileCandidateUrl(url: string): boolean {
+  try {
+    return new URL(url).hash.length <= 1 || isAuthorProfileUrl(url);
+  } catch {
+    return false;
+  }
+}
+
 function personCandidate(
   entity: Entity,
   path: string,
@@ -671,23 +679,21 @@ function personCandidate(
     if (slug) put("slug", slug, sourcePath("url", `${path}.url`));
   }
   const idUrl = httpIdUrl(entity["@id"], context.baseUrl);
+  const rawId = text(entity["@id"]);
+  const resolvedGraphId = rawId ? resolveId(rawId, context) : undefined;
+  const nonHttpGraphId = !idUrl && resolvedGraphId ? resolvedGraphId : undefined;
   const fallbackUrl = sharedUrls.length === 1 ? sharedUrls[0] : undefined;
   const preferredUrl = explicitUrl ?? fallbackUrl;
   const hasUrlFragment = !!preferredUrl && new URL(preferredUrl).hash.length > 1;
-  const hasIndividualFragmentProfile =
-    hasUrlFragment &&
-    !!preferredUrl &&
-    (isAuthorProfileUrl(preferredUrl) ||
-      (comparableHttpUrl(preferredUrl) !== comparableHttpUrl(context.pageUrl) &&
-        new URL(preferredUrl).pathname.split("/").filter(Boolean).length >= 2));
   const identity = idUrl ?? preferredUrl;
   const identityKind = idUrl || hasUrlFragment ? "jsonld-id" : undefined;
-  const profileIdentity = preferredUrl && (!hasUrlFragment || hasIndividualFragmentProfile) ? preferredUrl : undefined;
+  const profileIdentity = preferredUrl && isProfileCandidateUrl(preferredUrl) ? preferredUrl : undefined;
   const claimedProfileIdentities = sharedUrls.length > 1 ? sharedUrls : undefined;
   return {
     profile,
     identity,
     ...(identityKind ? { identityKind } : {}),
+    ...(nonHttpGraphId ? { graphId: nonHttpGraphId } : {}),
     ...(profileIdentity ? { profileIdentity } : {}),
     ...(claimedProfileIdentities ? { claimedProfileIdentities } : {}),
     primary,

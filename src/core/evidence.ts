@@ -14,6 +14,8 @@ export interface AuthorCandidate {
   /** Explicit profile URL or publisher-namespaced CMS ID; never a name-derived key. */
   identity?: string;
   identityKind?: "url" | "jsonld-id" | "cms-id";
+  /** Non-HTTP resolved JSON-LD @id (e.g. _:, urn:, tag:, did:, doi:) for graph conflict tracking without leaking into provenance.entity. */
+  graphId?: string;
   /** Explicit profile URL, independently of a JSON-LD graph identifier. */
   profileIdentity?: string;
   /** Additional explicit profile URLs claimed across split JSON-LD nodes with the same @id. */
