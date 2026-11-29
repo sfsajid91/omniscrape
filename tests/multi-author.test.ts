@@ -3279,5 +3279,147 @@ describe("confirmed authors array", () => {
       }),
     });
     expect(aboutPageWithLiveBlogUpdate.author).toMatchObject({ name: "Alice Real", email: "alice@example.org" });
+
+    // Publisher-matching Person on /authors/<slug> is never promoted via pageBound/rootProfile
+    const publisherProfileGraph = ld({
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "NewsArticle",
+          url: "https://example.com/authors/alice",
+          headline: "Alice Archive",
+          author: { "@id": "#pub" },
+          publisher: { "@type": "Organization", name: "Daily Bugle" },
+        },
+        { "@type": "Person", "@id": "#pub", name: "Daily Bugle", url: "https://example.com/authors/alice" },
+      ],
+    });
+    expect(
+      parseHtml({
+        pageUrl: "https://example.com/authors/alice",
+        html: `<div class="author-header"><h1>Alice Real</h1></div>${publisherProfileGraph}`,
+      }).author.name,
+    ).toBe("Alice Real");
+    expect(
+      parseHtml({
+        pageUrl: "https://example.com/authors/alice",
+        html: `<meta name="author" content="Alice Real">${publisherProfileGraph}`,
+      }).author.name,
+    ).toBe("Alice Real");
+    expect(
+      parseHtml({
+        pageUrl: "https://example.com/authors/alice",
+        html: publisherProfileGraph,
+      }).author.name,
+    ).toBe("Unknown Author");
+
+    // Listed liveBlogUpdate authors never override DOM bylines or promote on non-profile pages
+    const liveBlogUpdateByline = parseHtml({
+      pageUrl: "https://news.example/articles/story-2",
+      html: `<article><span class="byline">By Real Author</span></article>${ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "LiveBlogPosting",
+            url: "https://news.example/articles/live-1",
+            headline: "Related Live Blog",
+            liveBlogUpdate: [{ "@type": "BlogPosting", headline: "Update 1", author: { "@id": "#updater" } }],
+          },
+          { "@type": "Person", "@id": "#updater", name: "Alice Updater", url: "https://news.example/articles/story-2" },
+        ],
+      })}`,
+    });
+    expect(liveBlogUpdateByline.author.name).toBe("Real Author");
+
+    const liveBlogUpdateSection = parseHtml({
+      pageUrl: "https://news.example/category/tech",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "LiveBlogPosting",
+            url: "https://news.example/live-1",
+            headline: "Live 1",
+            liveBlogUpdate: [
+              { "@type": "BlogPosting", headline: "U1", author: { "@id": "#alice" } },
+              { "@type": "BlogPosting", headline: "U2", author: { "@id": "#bob" } },
+            ],
+          },
+          { "@type": "Person", "@id": "#alice", name: "Alice Updater", url: "https://news.example/category/tech" },
+          { "@type": "Person", "@id": "#bob", name: "Bob Updater", url: "https://news.example/authors/bob" },
+        ],
+      }),
+    });
+    expect(liveBlogUpdateSection.author.name).toBe("Unknown Author");
+
+    // Split WebPage with @type-only CollectionPage fragment or conflicting nested WebPage url never promotes mainEntity
+    const splitCollectionPageTypeOnly = parseHtml({
+      pageUrl: "https://news.example/about",
+      html: `<article><span class="byline">By Real Author</span></article>${ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "WebPage", "@id": "#page", url: "https://news.example/about", mainEntity: { "@id": "#alice" } },
+          { "@type": "CollectionPage", "@id": "#page" },
+          {
+            "@type": "NewsArticle",
+            url: "https://news.example/story-1",
+            headline: "Related",
+            author: { "@id": "#alice" },
+          },
+          { "@type": "Person", "@id": "#alice", name: "Alice Listed", url: "https://news.example/about" },
+        ],
+      })}`,
+    });
+    expect(splitCollectionPageTypeOnly.author.name).toBe("Real Author");
+
+    const conflictingNestedWebPageUrl = parseHtml({
+      pageUrl: "https://news.example/about",
+      html: `<article><span class="byline">By Real Author</span></article>${ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebPage",
+            "@id": "#page",
+            url: "https://news.example/other-page",
+            mainEntity: { "@id": "#alice" },
+          },
+          {
+            "@type": "NewsArticle",
+            url: "https://news.example/story-1",
+            headline: "Related",
+            author: { "@id": "#alice" },
+            mainEntityOfPage: { "@type": "WebPage", "@id": "#page", url: "https://news.example/about" },
+          },
+          { "@type": "Person", "@id": "#alice", name: "Alice Listed", url: "https://news.example/about" },
+        ],
+      })}`,
+    });
+    expect(conflictingNestedWebPageUrl.author.name).toBe("Real Author");
+
+    // Editor profile page at /authors/<slug> resolves standalone root Person despite listed-article editor credit
+    const editorProfileWithListedArticle = parseHtml({
+      pageUrl: "https://example.com/authors/alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Person",
+            "@id": "#alice",
+            name: "Alice Editor",
+            url: "https://example.com/authors/alice",
+            email: "alice@example.org",
+          },
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/story-1",
+            headline: "S1",
+            editor: { "@id": "#alice" },
+            author: { "@id": "#bob" },
+          },
+          { "@type": "Person", "@id": "#bob", name: "Bob Writer", url: "https://example.com/authors/bob" },
+        ],
+      }),
+    });
+    expect(editorProfileWithListedArticle.author).toMatchObject({ name: "Alice Editor", email: "alice@example.org" });
   });
 });

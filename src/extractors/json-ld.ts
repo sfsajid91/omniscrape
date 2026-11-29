@@ -308,9 +308,10 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
     return info;
   };
   const publisherMatchingArticlePaths = new Set<string>();
+  const publisherMatchingPersonKeys = new Set<string>();
   const subordinateUpdatePersonKeys = new Set<string>();
   const nonAuthorRolePersonKeys = new Set<string>();
-  const listedArticleAuthorKeys = new Set<string>();
+  const listedArticlePersonKeys = new Set<string>();
   const profileRootPaths = new Set<string>(rootPaths);
   const webPageMainEntityKeys = new Set<string>();
   const seenWebPageIds = new Set<string>();
@@ -318,11 +319,13 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
   for (const entry of entities) {
     const entity = entry.value;
     const types = schemaTypes(entity["@type"]);
-    for (const roleField of ["reviewedBy", "editor"] as const) {
-      if (entity[roleField] !== undefined) {
-        for (const linked of getLinked(entity[roleField], `${entry.path}.${roleField}`)) {
-          if (isRelatedPerson(linked.value)) {
-            nonAuthorRolePersonKeys.add(entityKey(linked.value, linked.path, context));
+    if (!isArticleType(types)) {
+      for (const roleField of ["reviewedBy", "editor"] as const) {
+        if (entity[roleField] !== undefined) {
+          for (const linked of getLinked(entity[roleField], `${entry.path}.${roleField}`)) {
+            if (isRelatedPerson(linked.value)) {
+              nonAuthorRolePersonKeys.add(entityKey(linked.value, linked.path, context));
+            }
           }
         }
       }
@@ -332,15 +335,16 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
       const resolvedWebPageId = rawWebPageId ? resolveId(rawWebPageId, context, scriptPathOf(entry.path)) : undefined;
       if (!resolvedWebPageId || !seenWebPageIds.has(resolvedWebPageId)) {
         if (resolvedWebPageId) seenWebPageIds.add(resolvedWebPageId);
+        const rawWebPageFragments = resolvedWebPageId ? (references.get(resolvedWebPageId) ?? [entry]) : [entry];
         const webPageFragments = resolvedWebPageId ? resolveReferences(resolvedWebPageId) : [entry];
-        const hasDisqualifiedWebPageType = webPageFragments.some((fragment) => {
+        const hasDisqualifiedWebPageType = rawWebPageFragments.some((fragment) => {
           const fragTypes = schemaTypes(fragment.value["@type"]);
           return fragTypes.has("ProfilePage") || fragTypes.has("CollectionPage") || fragTypes.has("SearchResultsPage");
         });
         if (!hasDisqualifiedWebPageType) {
           const explicitWebPageUrls: string[] = [];
           const webPageIdUrls: string[] = [];
-          for (const fragment of webPageFragments) {
+          for (const fragment of rawWebPageFragments) {
             const fragUrl = httpUrl(fragment.value.url, context.baseUrl);
             if (fragUrl) explicitWebPageUrls.push(fragUrl);
             const fragIdUrl = httpIdUrl(fragment.value["@id"], context.baseUrl);
@@ -348,9 +352,9 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           }
           const currentWebPage =
             explicitWebPageUrls.length > 0
-              ? explicitWebPageUrls.some((url) => isPageScopeUrl(url, context))
+              ? explicitWebPageUrls.every((url) => isPageScopeUrl(url, context))
               : webPageIdUrls.length > 0
-                ? webPageIdUrls.some((url) => isPageScopeUrl(url, context))
+                ? webPageIdUrls.every((url) => isPageScopeUrl(url, context))
                 : true;
           if (currentWebPage) {
             for (const fragment of webPageFragments) {
@@ -371,9 +375,13 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         subordinateUpdatePersonKeys.add(entityKey(entity, entry.path, context));
       }
       if (isArticleType(types)) {
-        for (const linked of getLinked(entity.author, `${entry.path}.author`)) {
-          if (isRelatedPerson(linked.value)) {
-            subordinateUpdatePersonKeys.add(entityKey(linked.value, linked.path, context));
+        for (const roleField of ["author", "reviewedBy", "editor"] as const) {
+          if (entity[roleField] !== undefined) {
+            for (const linked of getLinked(entity[roleField], `${entry.path}.${roleField}`)) {
+              if (isRelatedPerson(linked.value)) {
+                subordinateUpdatePersonKeys.add(entityKey(linked.value, linked.path, context));
+              }
+            }
           }
         }
       }
@@ -393,6 +401,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         );
         if (matchesPublisher) {
           publisherMatchingArticlePaths.add(entry.path);
+          publisherMatchingPersonKeys.add(entityKey(author.value, author.path, context));
           const sourcePath = author.fieldPaths?.name ?? `${author.path}.name`;
           context.issues.push({
             sourcePath,
@@ -437,10 +446,23 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           if (!groups.includes(group)) groups.push(group);
           primaryPersonGroups.set(key, groups);
         }
+        for (const roleField of ["reviewedBy", "editor"] as const) {
+          if (entity[roleField] !== undefined) {
+            for (const linked of getLinked(entity[roleField], `${entry.path}.${roleField}`)) {
+              if (isRelatedPerson(linked.value)) {
+                nonAuthorRolePersonKeys.add(entityKey(linked.value, linked.path, context));
+              }
+            }
+          }
+        }
       } else {
-        for (const linked of getLinked(entity.author, `${entry.path}.author`)) {
-          if (isRelatedPerson(linked.value)) {
-            listedArticleAuthorKeys.add(entityKey(linked.value, linked.path, context));
+        for (const roleField of ["author", "reviewedBy", "editor"] as const) {
+          if (entity[roleField] !== undefined) {
+            for (const linked of getLinked(entity[roleField], `${entry.path}.${roleField}`)) {
+              if (isRelatedPerson(linked.value)) {
+                listedArticlePersonKeys.add(entityKey(linked.value, linked.path, context));
+              }
+            }
           }
         }
       }
@@ -505,19 +527,21 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           (subordinateUpdatePersonKeys.has(key) &&
             !primaryPersonKeys.has(key) &&
             !webPageMainEntityKeys.has(key) &&
-            !anyFragmentMatchesPage);
+            !(anyFragmentMatchesPage && isAuthorProfileUrl(context.pageUrl)));
+        const isPublisherMatchingPerson = publisherMatchingPersonKeys.has(key) && !primaryPersonKeys.has(key);
         const isNonAuthorRolePerson =
           nonAuthorRolePersonKeys.has(key) && !primaryPersonKeys.has(key) && !webPageMainEntityKeys.has(key);
-        const isNonCurrentArticleAuthor =
-          listedArticleAuthorKeys.has(key) &&
+        const isNonCurrentArticlePerson =
+          listedArticlePersonKeys.has(key) &&
           !primaryPersonKeys.has(key) &&
           !webPageMainEntityKeys.has(key) &&
           !isAuthorProfileUrl(context.pageUrl);
         const fragmentUrl = httpUrl(fragment.value.url, context.baseUrl);
         const rootProfile =
           !isSubordinateUpdatePerson &&
+          !isPublisherMatchingPerson &&
           !isNonAuthorRolePerson &&
-          !isNonCurrentArticleAuthor &&
+          !isNonCurrentArticlePerson &&
           !hasCurrentArticle &&
           personIdentityKeys.size === 1 &&
           profileRootPaths.has(fragment.path) &&
@@ -526,8 +550,9 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
             (!fragmentUrl && !anyFragmentHasIndividualUrl && isIndividualProfileUrl(context.pageUrl, context, true)));
         const pageBound =
           !isSubordinateUpdatePerson &&
+          !isPublisherMatchingPerson &&
           !isNonAuthorRolePerson &&
-          !isNonCurrentArticleAuthor &&
+          !isNonCurrentArticlePerson &&
           primaryPersonKeys.size === 0 &&
           anyFragmentMatchesPage;
         const primary = primaryPersonKeys.has(key) || rootProfile || pageBound;
