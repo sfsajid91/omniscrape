@@ -3928,5 +3928,158 @@ describe("confirmed authors array", () => {
     });
     expect(multiArticlePubMatch.author.name).toBe("Unknown Author");
     expect(multiArticlePubMatch.issues).toHaveLength(1);
+
+    // Subordinate liveBlogUpdate article reference does not poison emittedArticleIds for the real current article
+    const subordinateCitationRef = parseHtml({
+      pageUrl: "https://example.com/story-1",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "LiveBlogPosting",
+            url: "https://example.com/live-1",
+            headline: "Live",
+            liveBlogUpdate: [
+              { "@type": "BlogPosting", headline: "U1", citation: { "@type": "NewsArticle", "@id": "#story" } },
+            ],
+          },
+          {
+            "@type": "NewsArticle",
+            "@id": "#story",
+            url: "https://example.com/story-1",
+            headline: "Real Story",
+            datePublished: "2026-01-02T10:00:00Z",
+            publisher: { "@type": "Organization", name: "Daily News" },
+            author: "Jane Reporter",
+          },
+        ],
+      }),
+    });
+    expect(subordinateCitationRef.author.name).toBe("Jane Reporter");
+    expect(subordinateCitationRef.articles).toHaveLength(1);
+    expect(subordinateCitationRef.metadata.publishedTime).toBe("2026-01-02T10:00:00.000Z");
+    expect(subordinateCitationRef.editorial.publisher).toBe("Daily News");
+
+    // rootArticleKeys includes untyped root fragments of split articles (preventing both false positives and false negatives)
+    const splitRootArticleFp = parseHtml({
+      pageUrl: "https://example.com/section/tech",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "NewsArticle", "@id": "#a1", url: "https://example.com/other-story", headline: "Other" },
+          { "@id": "#a2", headline: "Listed Story" },
+          {
+            "@type": "ItemList",
+            itemListElement: [
+              { "@type": "NewsArticle", "@id": "#a2", author: { "@type": "Person", name: "Bob Listed" } },
+            ],
+          },
+        ],
+      }),
+    });
+    expect(splitRootArticleFp.author.name).toBe("Unknown Author");
+
+    const splitRootArticleFn = parseHtml({
+      pageUrl: "https://example.com/story-1",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@id": "#a1", headline: "Main Story", author: { "@type": "Person", name: "Jane Reporter" } },
+          { "@type": "WebPage", mainEntity: { "@type": "NewsArticle", "@id": "#a1" } },
+        ],
+      }),
+    });
+    expect(splitRootArticleFn.author.name).toBe("Jane Reporter");
+
+    // ProfilePage.mainEntity stays consistent with publisher-matching rejection on /authors/<slug>
+    const profilePagePublisherMatch = parseHtml({
+      pageUrl: "https://example.com/authors/daily-news",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "ProfilePage", mainEntity: { "@id": "#p" } },
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/story-1",
+            headline: "S1",
+            publisher: { "@type": "Organization", name: "Daily News" },
+            author: { "@id": "#p" },
+          },
+          { "@type": "Person", "@id": "#p", name: "Daily News", url: "https://example.com/authors/daily-news" },
+        ],
+      }),
+    });
+    expect(profilePagePublisherMatch.author.name).toBe("Unknown Author");
+    expect(profilePagePublisherMatch.issues).toHaveLength(1);
+
+    // Full name takes precedence over familyName so surnames matching publisher are not falsely rejected
+    const surnameMatchesPublisher = parseHtml({
+      pageUrl: "https://example.com/authors/steve-forbes",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/story-1",
+            headline: "S1",
+            publisher: { "@type": "Organization", name: "Forbes" },
+            author: { "@id": "#steve" },
+          },
+          {
+            "@type": "Person",
+            "@id": "#steve",
+            name: "Steve Forbes",
+            familyName: "Forbes",
+            url: "https://example.com/authors/steve-forbes",
+          },
+        ],
+      }),
+    });
+    expect(surnameMatchesPublisher.author.name).toBe("Steve Forbes");
+    expect(surnameMatchesPublisher.issues).toEqual([]);
+
+    // Descendants of @id-referenced liveBlogUpdate items stay subordinate and cannot escape guards
+    const liveBlogUpdateDescendant = parseHtml({
+      pageUrl: "https://news.example/category/tech",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "LiveBlogPosting",
+            url: "https://news.example/live-1",
+            headline: "Live 1",
+            liveBlogUpdate: [{ "@id": "#u1" }],
+          },
+          {
+            "@type": "BlogPosting",
+            "@id": "#u1",
+            headline: "U1",
+            hasPart: { "@type": "BlogPosting", headline: "Part", author: { "@id": "#alice" } },
+          },
+          { "@type": "Person", "@id": "#alice", name: "Alice Updater", url: "https://news.example/category/tech" },
+        ],
+      }),
+    });
+    expect(liveBlogUpdateDescendant.author.name).toBe("Unknown Author");
+
+    // Split Organization publisher still extracts editorial.publisher
+    const splitOrgPublisher = parseHtml({
+      pageUrl: "https://example.com/story-1",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/story-1",
+            headline: "Real Story",
+            author: "Jane Reporter",
+            publisher: { "@id": "#pub" },
+          },
+          { "@type": "Organization", "@id": "#pub" },
+          { "@id": "#pub", name: "Daily News" },
+        ],
+      }),
+    });
+    expect(splitOrgPublisher.editorial.publisher).toBe("Daily News");
   });
 });
