@@ -93,6 +93,8 @@ export function extractHydrationData(context: PageContext): HydrationResult {
     parsedBytes: 0,
     maxParsedBytes: context.limits.maxScriptBytes,
   };
+  let evaluationNodes = 0;
+  const aggregateNodeLimit = context.limits.maxDecodeNodes * 8;
   const add = (value: unknown, path: string, name: string, origins?: WeakMap<object, string>) => {
     if (value != null) sources.push({ value, path, name, origins });
   };
@@ -102,10 +104,21 @@ export function extractHydrationData(context: PageContext): HydrationResult {
     correlateQuintypeCollectionEntities(root.value, root.path, sourceName, context, result);
   };
   const evaluateAndRecord = (initializer: AstNode, path: string, sourcePath: string, sourceName: string): void => {
-    const evalBudget: StaticEvalBudget = { ...budget };
+    if (evaluationNodes >= aggregateNodeLimit) {
+      const issueKey = "aggregate-evaluation";
+      if (!evaluationIssues.has(issueKey)) {
+        evaluationIssues.add(issueKey);
+        context.issues.push({ sourcePath, message: "Hydration aggregate evaluation limit exceeded" });
+      }
+      return;
+    }
+    const evalBudget: StaticEvalBudget = {
+      ...budget,
+      nodes: 0,
+      maxNodes: Math.min(budget.maxNodes, aggregateNodeLimit - evaluationNodes),
+    };
     try {
       const value = evaluateStatic(initializer, new Map(), 0, evalBudget);
-      budget.nodes = evalBudget.nodes;
       budget.parsedBytes = evalBudget.parsedBytes;
       if (sourceName === "quintype-loaded") addQuintype(value, path, sourceName);
       else add(value, path, sourceName);
@@ -123,6 +136,8 @@ export function extractHydrationData(context: PageContext): HydrationResult {
       } else {
         context.issues.push({ sourcePath, message: "Unsupported static hydration initializer" });
       }
+    } finally {
+      evaluationNodes += Math.min(evalBudget.nodes, evalBudget.maxNodes);
     }
   };
   const parseScript = (script: { text: string; path: string; type?: string }): ScriptParseResult => {
@@ -257,9 +272,19 @@ export function extractHydrationData(context: PageContext): HydrationResult {
   for (const record of parseFlightRecords(flightScripts, context, scriptParseResults, recoveredFlightPrograms))
     add(record.value, record.path, "next-app", record.origins);
 
+  let traversalNodes = 0;
   for (const source of sources) {
-    if (budget.nodes > budget.maxNodes) break;
-    collect(source.value, source.path, source.name, context, result, budget, source.origins);
+    if (traversalNodes >= aggregateNodeLimit) {
+      context.issues.push({ sourcePath: source.path, message: "Hydration aggregate traversal limit exceeded" });
+      break;
+    }
+    const traversalBudget = {
+      ...budget,
+      nodes: 0,
+      maxNodes: Math.min(budget.maxNodes, aggregateNodeLimit - traversalNodes),
+    };
+    collect(source.value, source.path, source.name, context, result, traversalBudget, source.origins);
+    traversalNodes += Math.min(traversalBudget.nodes, traversalBudget.maxNodes);
   }
   if (context.includeRawHydration) {
     result.raw = safeRaw(
@@ -312,6 +337,7 @@ function collect(
   ];
   const seen = new WeakMap<object, Set<string>>();
   const seenEditorial = new Set<string>();
+  const emittedRelations = new WeakMap<object, Set<string>>();
   const isQuintype = source.toLowerCase().includes("quintype");
   const quintypeAuthorPage = isQuintype && isRecord(root) && isRecord(root.author) && !isRecord(root.story);
   const blockedKeys = new Set(["user", "currentUser", "loggedInUser", "session", "viewer"]);
@@ -469,8 +495,20 @@ function collect(
         }
       }
     }
+    const relationGroup = currentRelation ? hydrationAuthorshipGroup(source, current.path, parentKey) : undefined;
+    let relationDuplicate = false;
+    if (relationGroup) {
+      let groups = emittedRelations.get(obj);
+      if (!groups) {
+        groups = new Set();
+        emittedRelations.set(obj, groups);
+      }
+      relationDuplicate = groups.has(relationGroup);
+      groups.add(relationGroup);
+    }
     const scope: "profile" | "byline" = !nonPrimary && (profileResourceTarget || !inStory) ? "profile" : "byline";
     if (
+      !relationDuplicate &&
       candidateAllowed &&
       parentKey === "author" &&
       isRecord(obj.profile) &&
@@ -496,6 +534,7 @@ function collect(
           inPost && candidate.primary && !nonPrimary && !inCollection,
         );
     } else if (
+      !relationDuplicate &&
       !(isQuintype && parentKey === "story") &&
       candidateAllowed &&
       extractAuthorName(obj) &&

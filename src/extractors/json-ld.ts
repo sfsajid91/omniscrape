@@ -671,10 +671,9 @@ function personCandidate(
   }
   const idUrl = httpIdUrl(entity["@id"], context.baseUrl);
   const preferredUrl = explicitUrl ?? fallbackUrl;
-  const hasIdFragment = !!idUrl && new URL(idUrl).hash.length > 1;
   const hasUrlFragment = !!preferredUrl && new URL(preferredUrl).hash.length > 1;
-  const identity = hasIdFragment ? idUrl : (preferredUrl ?? idUrl);
-  const identityKind = hasIdFragment || (!idUrl && hasUrlFragment) ? "jsonld-id" : undefined;
+  const identity = idUrl ?? preferredUrl;
+  const identityKind = idUrl || hasUrlFragment ? "jsonld-id" : undefined;
   const profileIdentity = preferredUrl && isAuthorProfileUrl(preferredUrl) ? preferredUrl : undefined;
   return {
     profile,
