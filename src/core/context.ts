@@ -259,10 +259,15 @@ export function isPageScopeUrl(url: string, context: PageContext): boolean {
 }
 
 export function isSameHostSiteRootUrl(url: string, context: PageContext): boolean {
-  const info = normalizePageScopeUrl(url);
-  return (
-    !!info && info.segments.length === 0 && !info.hasRoutingQuery && getPageScope(context).pageHosts.has(info.host)
-  );
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    if (parsed.pathname !== "/" || parsed.search !== "") return false;
+    const host = parsed.host.toLowerCase().replace(/^www\./, "");
+    return getPageScope(context).pageHosts.has(host);
+  } catch {
+    return false;
+  }
 }
 
 export function isIndividualProfileUrl(url: string, context: PageContext, allowPageUrl = false): boolean {

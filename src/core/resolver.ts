@@ -13,7 +13,7 @@ import {
   type TechStack,
 } from "../types";
 import { authorSlugFromUrl, comparableHttpUrl, foldLatinDiacritics, isAuthorProfileUrl } from "../values";
-import { isIndividualProfileUrl, type PageContext } from "./context";
+import { isIndividualProfileUrl, normalizedPageScopeUrl, type PageContext } from "./context";
 import type { AuthorCandidate, ExtractedData, ValueEvidence } from "./evidence";
 
 export interface ResolverInput {
@@ -130,12 +130,18 @@ function parseCmsIdentity(candidate: AuthorCandidate): ParsedCmsIdentity | undef
   return { source: namespace, publisher, id };
 }
 
+function comparableProfileUrl(url: string): string | undefined {
+  return normalizedPageScopeUrl(url) ?? comparableHttpUrl(url);
+}
+
 function candidateIdentity(candidate: AuthorCandidate): string | undefined {
   const raw = candidate.identity?.trim();
   if (!raw) return undefined;
   if (/^https?:\/\//i.test(raw)) {
     return (
-      comparableHttpUrl(raw, { preserveFragment: candidate.identityKind === "jsonld-id" }) ??
+      (candidate.identityKind === "jsonld-id"
+        ? comparableHttpUrl(raw, { preserveFragment: true })
+        : comparableProfileUrl(raw)) ??
       (raw.replace(/\/+$/, "").toLowerCase() || undefined)
     );
   }
@@ -218,15 +224,15 @@ export function identityIndex(candidates: AuthorCandidate[], pageUrl: string): I
     if (candidate.identityKind !== "jsonld-id") continue;
     const graphKey = cachedId(candidate);
     if (!graphKey) continue;
-    const explicit = candidate.profileIdentity && comparableHttpUrl(candidate.profileIdentity);
+    const explicit = candidate.profileIdentity && comparableProfileUrl(candidate.profileIdentity);
     if (explicit) addClaim(explicitGraphProfiles, graphKey, explicit);
     for (const claimed of candidate.claimedProfileIdentities ?? []) {
-      const normalized = comparableHttpUrl(claimed);
+      const normalized = comparableProfileUrl(claimed);
       if (normalized) addClaim(explicitGraphProfiles, graphKey, normalized);
     }
   }
   const graphProfileUrl = (candidate: AuthorCandidate, id: string | undefined): string | undefined => {
-    if (candidate.profileIdentity) return comparableHttpUrl(candidate.profileIdentity);
+    if (candidate.profileIdentity) return comparableProfileUrl(candidate.profileIdentity);
     if (id) {
       const explicit = explicitGraphProfiles.get(id);
       if (explicit?.size) return explicit.size === 1 ? explicit.values().next().value : undefined;
@@ -351,7 +357,7 @@ export function identityIndex(candidates: AuthorCandidate[], pageUrl: string): I
         if (profile) component.urls.add(profile);
       }
     } else {
-      const profile = candidate.profileIdentity && comparableHttpUrl(candidate.profileIdentity);
+      const profile = candidate.profileIdentity && comparableProfileUrl(candidate.profileIdentity);
       if (profile) component.urls.add(profile);
     }
   });
@@ -397,7 +403,7 @@ export function identityIndex(candidates: AuthorCandidate[], pageUrl: string): I
       candidate.identityKind,
       candidate.identityKind === "jsonld-id"
         ? graphProfileUrl(candidate, cachedId(candidate))
-        : candidate.profileIdentity && comparableHttpUrl(candidate.profileIdentity),
+        : candidate.profileIdentity && comparableProfileUrl(candidate.profileIdentity),
       cmsKey(candidate),
       slugOf(candidate),
     ]);
@@ -460,7 +466,7 @@ export function identityIndex(candidates: AuthorCandidate[], pageUrl: string): I
         if (profile) urls.add(profile);
       } else {
         if (candidate.profileIdentity) {
-          const profile = comparableHttpUrl(candidate.profileIdentity);
+          const profile = comparableProfileUrl(candidate.profileIdentity);
           if (profile) urls.add(profile);
         }
         const cms = cmsKey(candidate);
@@ -1006,16 +1012,15 @@ function resolveAuthors(
         if (isIndividualProfileUrl(url, context, allowPageUrl)) {
           hasIndividualClaimedUrl = true;
           const exactUrls = new Set<string>();
-          if (member.profileIdentity && comparableHttpUrl(member.profileIdentity) === url) {
-            const exact = comparableHttpUrl(member.profileIdentity, { preserveFragment: true });
-            if (exact) exactUrls.add(exact);
-          }
-          for (const claimed of member.claimedProfileIdentities ?? []) {
-            if (comparableHttpUrl(claimed) === url) {
-              const exact = comparableHttpUrl(claimed, { preserveFragment: true });
-              if (exact) exactUrls.add(exact);
-            }
-          }
+          const addExactRaw = (raw: string) => {
+            const base = comparableProfileUrl(raw);
+            if (base !== url) return;
+            const hashIndex = raw.indexOf("#");
+            const fragment = hashIndex >= 0 ? raw.slice(hashIndex + 1) : "";
+            exactUrls.add(fragment ? `${base}#${fragment}` : base);
+          };
+          if (member.profileIdentity) addExactRaw(member.profileIdentity);
+          for (const claimed of member.claimedProfileIdentities ?? []) addExactRaw(claimed);
           if (exactUrls.size === 0) exactUrls.add(url);
           for (const exactUrl of exactUrls) {
             if (seenIndividualUrls.has(exactUrl)) return true;
@@ -1029,7 +1034,7 @@ function resolveAuthors(
         }
       }
       if (member.identityKind === "jsonld-id" && id && /^https?:\/\//i.test(id)) {
-        const base = comparableHttpUrl(id);
+        const base = comparableProfileUrl(id);
         if (base && name && isIndividualProfileUrl(base, context, allowPageUrl)) {
           const claimKey = `${base}\0${name}`;
           if (base !== id && seenNamedIds.has(claimKey)) return true;
@@ -1045,7 +1050,7 @@ function resolveAuthors(
         const directUrls = new Set<string>();
         if (member.identityKind !== "jsonld-id" && id && /^https?:\/\//i.test(id)) directUrls.add(id);
         if (member.profileIdentity) {
-          const profile = comparableHttpUrl(member.profileIdentity);
+          const profile = comparableProfileUrl(member.profileIdentity);
           if (profile) directUrls.add(profile);
         }
         for (const url of claimedUrls) directUrls.add(url);

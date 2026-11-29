@@ -1118,7 +1118,8 @@ function authorsFromScope(
       }
     }
   }
-  const identity = linkedProfile?.url ?? (pageProfileScope ? context.pageUrl : undefined);
+  const identity =
+    linkedProfile?.url ?? (pageProfileScope ? (normalizedPageScopeUrl(context.pageUrl) ?? context.pageUrl) : undefined);
   if (identity) {
     const slug = authorSlugFromUrl(identity);
     if (slug) {
