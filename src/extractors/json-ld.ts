@@ -246,13 +246,18 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
   };
 
   const subordinateLiveBlogPaths = new Set<string>();
+  const subordinateUpdateEntries: IndexedEntity[] = [];
   const directUpdatePrefixes: string[] = [];
   for (const entry of entities) {
-    if (entry.inLiveBlogUpdate) subordinateLiveBlogPaths.add(entry.path);
+    if (entry.inLiveBlogUpdate) {
+      subordinateLiveBlogPaths.add(entry.path);
+      subordinateUpdateEntries.push(entry);
+    }
     if (entry.value.liveBlogUpdate !== undefined) {
       for (const linked of getLinked(entry.value.liveBlogUpdate, `${entry.path}.liveBlogUpdate`)) {
         if (linked.path === entry.path) continue;
         subordinateLiveBlogPaths.add(linked.path);
+        subordinateUpdateEntries.push(linked);
         directUpdatePrefixes.push(`${linked.path}.`, `${linked.path}[`);
       }
     }
@@ -310,11 +315,42 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
   const publisherMatchingArticlePaths = new Set<string>();
   const publisherMatchingPersonKeys = new Set<string>();
   const subordinateUpdatePersonKeys = new Set<string>();
+  for (const updateEntry of subordinateUpdateEntries) {
+    for (const roleField of ["author", "reviewedBy", "editor"] as const) {
+      if (updateEntry.value[roleField] !== undefined) {
+        for (const linked of getLinked(updateEntry.value[roleField], `${updateEntry.path}.${roleField}`)) {
+          if (isRelatedPerson(linked.value)) {
+            subordinateUpdatePersonKeys.add(entityKey(linked.value, linked.path, context));
+          }
+        }
+      }
+    }
+  }
   const nonAuthorRolePersonKeys = new Set<string>();
-  const listedArticlePersonKeys = new Set<string>();
+  const listedArticleAuthorKeys = new Set<string>();
+  const listedArticleRolePersonKeys = new Set<string>();
   const profileRootPaths = new Set<string>(rootPaths);
   const webPageMainEntityKeys = new Set<string>();
   const seenWebPageIds = new Set<string>();
+  const seenProfilePageIds = new Set<string>();
+  const entityGroupInfo = (linked: IndexedEntity) => {
+    const rawId = text(linked.value["@id"]);
+    const resolvedId = rawId ? resolveId(rawId, context, scriptPathOf(linked.path)) : undefined;
+    const rawFragments = resolvedId ? (references.get(resolvedId) ?? [linked]) : [linked];
+    const typesSet = new Set<string>();
+    const names: Array<{ normalized: string; sourcePath: string }> = [];
+    for (const frag of rawFragments) {
+      for (const t of schemaTypes(frag.value["@type"])) typesSet.add(t);
+      const fragName = text(frag.value.name);
+      if (fragName) {
+        names.push({
+          normalized: fragName.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase(),
+          sourcePath: frag.fieldPaths?.name ?? `${frag.path}.name`,
+        });
+      }
+    }
+    return { key: entityKey(linked.value, linked.path, context), types: typesSet, names };
+  };
   let hasCurrentArticle = false;
   for (const entry of entities) {
     const entity = entry.value;
@@ -374,48 +410,52 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
       if (types.has("Person") || types.has("Author")) {
         subordinateUpdatePersonKeys.add(entityKey(entity, entry.path, context));
       }
-      if (isArticleType(types)) {
-        for (const roleField of ["author", "reviewedBy", "editor"] as const) {
-          if (entity[roleField] !== undefined) {
-            for (const linked of getLinked(entity[roleField], `${entry.path}.${roleField}`)) {
-              if (isRelatedPerson(linked.value)) {
-                subordinateUpdatePersonKeys.add(entityKey(linked.value, linked.path, context));
-              }
-            }
-          }
-        }
-      }
     }
     if (isArticleType(types) && isAuthorProfileUrl(context.pageUrl)) {
       const authors = getLinked(entity.author, `${entry.path}.author`);
       const publishers = getLinked(entity.publisher, `${entry.path}.publisher`);
-      for (const author of authors) {
-        const authorName = text(author.value.name);
-        if (!authorName || !schemaTypes(author.value["@type"]).has("Person")) continue;
-        const matchesPublisher = publishers.some(
-          (publisher) =>
-            (schemaTypes(publisher.value["@type"]).has("Organization") ||
-              schemaTypes(publisher.value["@type"]).has("NewsMediaOrganization")) &&
-            text(publisher.value.name)?.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase() ===
-              authorName.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase(),
-        );
-        if (matchesPublisher) {
-          publisherMatchingArticlePaths.add(entry.path);
-          publisherMatchingPersonKeys.add(entityKey(author.value, author.path, context));
-          const sourcePath = author.fieldPaths?.name ?? `${author.path}.name`;
-          context.issues.push({
-            sourcePath,
-            message: "JSON-LD person matches publisher on an author profile; not accepted as the page author",
-          });
+      const publisherOrgNames = new Set<string>();
+      for (const publisher of publishers) {
+        const info = entityGroupInfo(publisher);
+        if (!info.types.has("Organization") && !info.types.has("NewsMediaOrganization")) continue;
+        for (const item of info.names) publisherOrgNames.add(item.normalized);
+      }
+      if (publisherOrgNames.size > 0) {
+        const checkedAuthorKeys = new Set<string>();
+        for (const author of authors) {
+          const info = entityGroupInfo(author);
+          if (checkedAuthorKeys.has(info.key)) continue;
+          checkedAuthorKeys.add(info.key);
+          if (!info.types.has("Person") && !info.types.has("Author")) continue;
+          const matched = info.names.find((item) => publisherOrgNames.has(item.normalized));
+          if (matched) {
+            publisherMatchingArticlePaths.add(entry.path);
+            publisherMatchingPersonKeys.add(info.key);
+            context.issues.push({
+              sourcePath: matched.sourcePath,
+              message: "JSON-LD person matches publisher on an author profile; not accepted as the page author",
+            });
+          }
         }
       }
     }
     if (types.has("ProfilePage")) {
-      for (const linked of getLinked(entity.mainEntity, `${entry.path}.mainEntity`)) {
-        if (isRelatedPerson(linked.value)) {
-          const key = entityKey(linked.value, linked.path, context);
-          primaryPersonKeys.add(key);
-          primaryPersonScopes.set(key, "profile");
+      const rawProfilePageId = text(entity["@id"]);
+      const resolvedProfilePageId = rawProfilePageId
+        ? resolveId(rawProfilePageId, context, scriptPathOf(entry.path))
+        : undefined;
+      if (!resolvedProfilePageId || !seenProfilePageIds.has(resolvedProfilePageId)) {
+        if (resolvedProfilePageId) seenProfilePageIds.add(resolvedProfilePageId);
+        const profilePageFragments = resolvedProfilePageId ? resolveReferences(resolvedProfilePageId) : [entry];
+        for (const fragment of profilePageFragments) {
+          if (subordinateLiveBlogPaths.has(fragment.path)) continue;
+          for (const linked of getLinked(fragment.value.mainEntity, `${fragment.path}.mainEntity`)) {
+            if (isRelatedPerson(linked.value)) {
+              const key = entityKey(linked.value, linked.path, context);
+              primaryPersonKeys.add(key);
+              primaryPersonScopes.set(key, "profile");
+            }
+          }
         }
       }
     }
@@ -456,11 +496,16 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           }
         }
       } else {
-        for (const roleField of ["author", "reviewedBy", "editor"] as const) {
+        for (const linked of getLinked(entity.author, `${entry.path}.author`)) {
+          if (isRelatedPerson(linked.value)) {
+            listedArticleAuthorKeys.add(entityKey(linked.value, linked.path, context));
+          }
+        }
+        for (const roleField of ["reviewedBy", "editor"] as const) {
           if (entity[roleField] !== undefined) {
             for (const linked of getLinked(entity[roleField], `${entry.path}.${roleField}`)) {
               if (isRelatedPerson(linked.value)) {
-                listedArticlePersonKeys.add(entityKey(linked.value, linked.path, context));
+                listedArticleRolePersonKeys.add(entityKey(linked.value, linked.path, context));
               }
             }
           }
@@ -471,6 +516,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
 
   const emitted = new Set<string>();
   const expandedPersonIds = new Set<string>();
+  const emittedProfilePageIds = new Set<string>();
   const urlLessNonHttpGroups = new Map<string, number[]>();
   const recordAuthor = (candidate: AuthorCandidate, entity: Entity, path: string) => {
     const index = result.authors.length;
@@ -530,9 +576,13 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
             !(anyFragmentMatchesPage && isAuthorProfileUrl(context.pageUrl)));
         const isPublisherMatchingPerson = publisherMatchingPersonKeys.has(key) && !primaryPersonKeys.has(key);
         const isNonAuthorRolePerson =
-          nonAuthorRolePersonKeys.has(key) && !primaryPersonKeys.has(key) && !webPageMainEntityKeys.has(key);
-        const isNonCurrentArticlePerson =
-          listedArticlePersonKeys.has(key) &&
+          (nonAuthorRolePersonKeys.has(key) && !primaryPersonKeys.has(key) && !webPageMainEntityKeys.has(key)) ||
+          (listedArticleRolePersonKeys.has(key) &&
+            !primaryPersonKeys.has(key) &&
+            !webPageMainEntityKeys.has(key) &&
+            !(anyFragmentMatchesPage && isAuthorProfileUrl(context.pageUrl)));
+        const isNonCurrentArticleAuthor =
+          listedArticleAuthorKeys.has(key) &&
           !primaryPersonKeys.has(key) &&
           !webPageMainEntityKeys.has(key) &&
           !isAuthorProfileUrl(context.pageUrl);
@@ -541,7 +591,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           !isSubordinateUpdatePerson &&
           !isPublisherMatchingPerson &&
           !isNonAuthorRolePerson &&
-          !isNonCurrentArticlePerson &&
+          !isNonCurrentArticleAuthor &&
           !hasCurrentArticle &&
           personIdentityKeys.size === 1 &&
           profileRootPaths.has(fragment.path) &&
@@ -552,7 +602,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           !isSubordinateUpdatePerson &&
           !isPublisherMatchingPerson &&
           !isNonAuthorRolePerson &&
-          !isNonCurrentArticlePerson &&
+          !isNonCurrentArticleAuthor &&
           primaryPersonKeys.size === 0 &&
           anyFragmentMatchesPage;
         const primary = primaryPersonKeys.has(key) || rootProfile || pageBound;
@@ -576,20 +626,31 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
       continue;
     }
     if (types.has("ProfilePage")) {
-      for (const linked of getLinked(entity.mainEntity, `${entry.path}.mainEntity`)) {
-        if (!isRelatedPerson(linked.value) || emitted.has(linked.path)) continue;
-        const candidate = personCandidate(
-          linked.value,
-          linked.path,
-          context,
-          true,
-          "profile",
-          linked.fieldPaths,
-          personUrlInfoFor(linked.value, linked.path, true),
-        );
-        if (!candidate) continue;
-        emitted.add(linked.path);
-        recordAuthor(candidate, linked.value, linked.path);
+      const rawProfilePageId = text(entity["@id"]);
+      const resolvedProfilePageId = rawProfilePageId
+        ? resolveId(rawProfilePageId, context, scriptPathOf(entry.path))
+        : undefined;
+      if (!resolvedProfilePageId || !emittedProfilePageIds.has(resolvedProfilePageId)) {
+        if (resolvedProfilePageId) emittedProfilePageIds.add(resolvedProfilePageId);
+        const profilePageFragments = resolvedProfilePageId ? resolveReferences(resolvedProfilePageId) : [entry];
+        for (const fragment of profilePageFragments) {
+          if (subordinateLiveBlogPaths.has(fragment.path)) continue;
+          for (const linked of getLinked(fragment.value.mainEntity, `${fragment.path}.mainEntity`)) {
+            if (!isRelatedPerson(linked.value) || emitted.has(linked.path)) continue;
+            const candidate = personCandidate(
+              linked.value,
+              linked.path,
+              context,
+              true,
+              "profile",
+              linked.fieldPaths,
+              personUrlInfoFor(linked.value, linked.path, true),
+            );
+            if (!candidate) continue;
+            emitted.add(linked.path);
+            recordAuthor(candidate, linked.value, linked.path);
+          }
+        }
       }
     }
     if (isArticleType(types)) {

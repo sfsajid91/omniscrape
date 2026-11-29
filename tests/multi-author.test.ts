@@ -3421,5 +3421,111 @@ describe("confirmed authors array", () => {
       }),
     });
     expect(editorProfileWithListedArticle.author).toMatchObject({ name: "Alice Editor", email: "alice@example.org" });
+
+    // Split WebPage + @type-only ProfilePage resolves mainEntity across split fragments
+    const splitWebPageProfilePage = parseHtml({
+      pageUrl: "https://example.com/authors/alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebPage",
+            "@id": "#page",
+            url: "https://example.com/authors/alice",
+            mainEntity: { "@type": "Person", name: "Alice Writer", url: "https://example.com/authors/alice" },
+          },
+          { "@type": "ProfilePage", "@id": "#page" },
+        ],
+      }),
+    });
+    expect(splitWebPageProfilePage.author.name).toBe("Alice Writer");
+    expect(splitWebPageProfilePage.authors).toHaveLength(1);
+
+    // URL-less reviewedBy on a listed article is not promoted on /authors/<slug>
+    const listedArticleUrlLessReviewer = parseHtml({
+      pageUrl: "https://example.com/authors/alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "NewsArticle", url: "https://example.com/story-1", headline: "S1", reviewedBy: { "@id": "#rev" } },
+          { "@type": "Person", "@id": "#rev", name: "Dr. Bob Reviewer" },
+        ],
+      }),
+    });
+    expect(listedArticleUrlLessReviewer.author.name).toBe("Unknown Author");
+
+    // Split Person, split Organization, and @type: "Author" publisher matches are rejected on /authors/<slug>
+    for (const graph of [
+      [
+        {
+          "@type": "NewsArticle",
+          url: "https://example.com/story-1",
+          headline: "S1",
+          publisher: { "@type": "Organization", name: "Daily News" },
+          author: { "@id": "#p" },
+        },
+        { "@type": "Person", "@id": "#p", url: "https://example.com/authors/daily-news" },
+        { "@id": "#p", name: "Daily News" },
+      ],
+      [
+        {
+          "@type": "NewsArticle",
+          url: "https://example.com/story-1",
+          headline: "S1",
+          publisher: { "@id": "#pub" },
+          author: { "@id": "#p" },
+        },
+        { "@type": "NewsMediaOrganization", "@id": "#pub", url: "https://example.com" },
+        { "@id": "#pub", name: "Daily News" },
+        { "@type": "Person", "@id": "#p", name: "Daily News", url: "https://example.com/authors/daily-news" },
+      ],
+      [
+        {
+          "@type": "NewsArticle",
+          url: "https://example.com/story-1",
+          headline: "S1",
+          publisher: { "@type": "Organization", name: "Daily News" },
+          author: { "@id": "#p" },
+        },
+        { "@type": "Author", "@id": "#p", name: "Daily News", url: "https://example.com/authors/daily-news" },
+      ],
+    ]) {
+      const res = parseHtml({
+        pageUrl: "https://example.com/authors/daily-news",
+        html: ld({ "@context": "https://schema.org", "@graph": graph }),
+      });
+      expect(res.author.name).toBe("Unknown Author");
+      expect(res.issues.some(({ message }) => message.includes("matches publisher"))).toBe(true);
+    }
+
+    // Split and untyped liveBlogUpdate items still mark their authors as subordinate
+    for (const graph of [
+      [
+        {
+          "@type": "LiveBlogPosting",
+          url: "https://news.example/live-1",
+          headline: "Live 1",
+          liveBlogUpdate: [{ "@id": "#u1" }],
+        },
+        { "@type": "BlogPosting", "@id": "#u1", headline: "U1" },
+        { "@id": "#u1", author: { "@id": "#alice" } },
+        { "@type": "Person", "@id": "#alice", name: "Alice Updater", url: "https://news.example/category/tech" },
+      ],
+      [
+        {
+          "@type": "LiveBlogPosting",
+          url: "https://news.example/live-1",
+          headline: "Live 1",
+          liveBlogUpdate: [{ headline: "U1", author: { "@id": "#alice" } }],
+        },
+        { "@type": "Person", "@id": "#alice", name: "Alice Updater", url: "https://news.example/category/tech" },
+      ],
+    ]) {
+      const res = parseHtml({
+        pageUrl: "https://news.example/category/tech",
+        html: ld({ "@context": "https://schema.org", "@graph": graph }),
+      });
+      expect(res.author.name).toBe("Unknown Author");
+    }
   });
 });
