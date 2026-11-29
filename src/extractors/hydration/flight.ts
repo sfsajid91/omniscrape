@@ -417,12 +417,16 @@ export function parseFlightRecords(
   const recordRefs = new Map<string, Set<string>>();
   let scanNodes = 0;
   let scanOverflow = false;
+  const incompleteScans = new Set<string>();
   const scan = uniqueRecords
     .filter((record) => !record.isText)
     .map((record) => ({ value: record.value, id: record.id }));
   const enqueue = (value: unknown, id: string) => {
     if (scanNodes + scan.length < context.limits.maxDecodeNodes) scan.push({ value, id });
-    else scanOverflow = true;
+    else {
+      scanOverflow = true;
+      incompleteScans.add(id);
+    }
   };
   while (scan.length && scanNodes < context.limits.maxDecodeNodes) {
     scanNodes++;
@@ -447,7 +451,45 @@ export function parseFlightRecords(
     }
   }
   if (scan.length || scanOverflow) {
+    for (const { id } of scan) incompleteScans.add(id);
     context.issues.push({ sourcePath: scripts[0]?.path ?? "script", message: "Flight reference scan limit exceeded" });
+  }
+
+  // A fully scanned subgraph with no cycles cannot reach any active ancestor:
+  // such a path, together with the path from that ancestor, would form a cycle.
+  // Mark incomplete scans and their predecessors unsafe, independently of other records.
+  const unsafe = new Set(incompleteScans);
+  const predecessors = new Map<string, Set<string>>();
+  const remaining = new Map<string, number>();
+  for (const record of uniqueRecords) {
+    const refs = [...(recordRefs.get(record.id) ?? [])].filter((id) => recordsById.has(id));
+    remaining.set(record.id, refs.length);
+    for (const ref of refs) {
+      let parents = predecessors.get(ref);
+      if (!parents) {
+        parents = new Set();
+        predecessors.set(ref, parents);
+      }
+      parents.add(record.id);
+    }
+  }
+  const queue = [...remaining].filter(([, count]) => count === 0).map(([id]) => id);
+  for (let index = 0; index < queue.length; index++) {
+    for (const parent of predecessors.get(queue[index]!) ?? []) {
+      const count = remaining.get(parent)! - 1;
+      remaining.set(parent, count);
+      if (count === 0) queue.push(parent);
+    }
+  }
+  for (const [id, count] of remaining) if (count > 0) unsafe.add(id);
+  const unsafeQueue = [...unsafe];
+  for (let index = 0; index < unsafeQueue.length; index++) {
+    for (const parent of predecessors.get(unsafeQueue[index]!) ?? []) {
+      if (!unsafe.has(parent)) {
+        unsafe.add(parent);
+        unsafeQueue.push(parent);
+      }
+    }
   }
 
   const origins = new WeakMap<object, string>();
@@ -482,6 +524,14 @@ export function parseFlightRecords(
       dependencies[dependencies.length - 1]?.add(normalizedId);
       return active.get(normalizedId);
     }
+    if (depth > context.limits.maxDecodeDepth) {
+      nodes++;
+      limited = true;
+      if (nodes > context.limits.maxDecodeNodes) incomplete++;
+      else depthTruncations++;
+      peakDepth = Math.max(peakDepth, depth);
+      return undefined;
+    }
     // The graph walk stops at active records, whose identity affects the result.
     // An incomplete reference scan cannot establish a safe cache key.
     const shared = (referenceCounts.get(normalizedId) ?? 0) > 1;
@@ -500,11 +550,12 @@ export function parseFlightRecords(
         }
         if (seen.has(current)) continue;
         seen.add(current);
-        for (const ref of recordRefs.get(current) ?? []) pending.push(ref);
+        for (const ref of recordRefs.get(current) ?? []) if (unsafe.has(ref)) pending.push(ref);
       }
       return found;
     };
-    const currentFrontier = shared ? frontier() : undefined;
+    const safe = !unsafe.has(normalizedId);
+    const currentFrontier = shared && !safe ? frontier() : undefined;
     const contextual = contextualMemo.get(normalizedId);
     if (
       contextual &&
@@ -529,15 +580,13 @@ export function parseFlightRecords(
       for (const dependency of truncated.dependencies) dependencies[dependencies.length - 1]?.add(dependency);
       return truncated.value;
     }
-    // Context-free memoization is safe only for records without outgoing references.
-    const leaf = !recordRefs.has(normalizedId) && !scan.length && !scanOverflow;
-    const partialAtDepth = leaf ? partial.get(normalizedId) : undefined;
+    const partialAtDepth = safe ? partial.get(normalizedId) : undefined;
     if (partialAtDepth?.has(depth)) {
       depthTruncations++;
       peakDepth = Math.max(peakDepth, context.limits.maxDecodeDepth + 1);
       return partialAtDepth.get(depth);
     }
-    const cached = leaf ? memo.get(normalizedId) : undefined;
+    const cached = safe ? memo.get(normalizedId) : undefined;
     if (cached && depth + cached.height <= context.limits.maxDecodeDepth) {
       peakDepth = Math.max(peakDepth, depth + cached.height);
       return cached.value;
@@ -570,7 +619,7 @@ export function parseFlightRecords(
         }
         entries.set(depth, { value, frontier: currentFrontier, dependencies: recordDependencies });
       }
-      if (leaf && incomplete === previousIncomplete && recordDependencies.size === 0) {
+      if (safe && incomplete === previousIncomplete && recordDependencies.size === 0) {
         if (depthTruncations === previousTruncations) memo.set(normalizedId, { value, height });
         else {
           let entries = partial.get(normalizedId);
@@ -588,10 +637,9 @@ export function parseFlightRecords(
       peakDepth = Math.max(previousPeak, peakDepth);
       return undefined;
     }
-    if (++nodes > context.limits.maxDecodeNodes || depth > context.limits.maxDecodeDepth) {
+    if (++nodes > context.limits.maxDecodeNodes) {
       limited = true;
-      if (nodes > context.limits.maxDecodeNodes) incomplete++;
-      else depthTruncations++;
+      incomplete++;
       dependencies.pop();
       peakDepth = Math.max(previousPeak, peakDepth);
       return undefined;

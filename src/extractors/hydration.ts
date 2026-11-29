@@ -903,7 +903,7 @@ function authorCandidate(
     if (slug) put("slug", slug, "profileUrl");
   }
   const identity =
-    explicitUrl ?? (id !== undefined ? `${source}@${publisherNamespace(context)}:${String(id)}` : undefined);
+    explicitUrl ?? (id !== undefined ? `${source}@${publisherNamespace(context)}:${String(id).trim()}` : undefined);
   return { profile, identity, primary, evidence, socialEvidence };
 }
 

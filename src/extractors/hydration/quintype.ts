@@ -63,7 +63,7 @@ export function correlateQuintypeCollectionEntities(
   }
   const rootIdentity =
     explicitUrl ??
-    (authorId !== undefined ? `${sourceName}@${publisherNamespace(context)}:${String(authorId)}` : undefined);
+    (authorId !== undefined ? `${sourceName}@${publisherNamespace(context)}:${String(authorId).trim()}` : undefined);
 
   const collectionKey = isRecord(root.authorCollection)
     ? "authorCollection"

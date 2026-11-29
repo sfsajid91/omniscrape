@@ -18,9 +18,21 @@ describe("identity component isolation", () => {
     expect(JSON.stringify(result.author)).not.toContain("comment@example.org");
   });
 
-  test.each(["42 ", "42/ "])("bridges a CMS ID with trailing whitespace: %s", (id) => {
+  test.each(["42 ", "42/ ", " 42", " 42/ "])("bridges a CMS ID with surrounding whitespace: %s", (id) => {
     const result = parse(cms({ authors: [{ id, slug: "alex", name: "Alex Smith", email: "alex@example.org" }] }) + ld);
     expect(result.author).toMatchObject({ name: "Alex Smith", email: "alex@example.org" });
+  });
+
+  test("matches URL and ID-only records with the same whitespace-padded CMS ID", () => {
+    const result = parse(
+      cms({
+        authors: [
+          { id: " 42", slug: "alex", name: "Alex Smith", url: "/authors/alex", email: "alex@example.org" },
+          { id: " 42", slug: "alex", name: "Alex Smith", jobTitle: "Reporter" },
+        ],
+      }),
+    );
+    expect(result.author).toMatchObject({ name: "Alex Smith", email: "alex@example.org", designation: "Reporter" });
   });
 
   test("does not merge distinct IDs sharing an exact profile", () => {
