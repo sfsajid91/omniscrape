@@ -4,6 +4,15 @@ import { parseHtml } from "../src/index";
 const page = "https://publisher.example/story";
 
 describe("Flight extraction safety", () => {
+  test("keeps the original chunk path after recovering a malformed record", () => {
+    const first = 'a:{"broken":"unclosed\n1:{"name":"Alice Flight"}\n';
+    const second = '0:{"author":"$1"}\n';
+    const html = `<script>self.__next_f.push([1,${JSON.stringify(first)}])</script><script>self.__next_f.push([1,${JSON.stringify(second)}])</script>`;
+    const result = parseHtml({ html, pageUrl: page });
+    expect(result.author.name).toBe("Alice Flight");
+    expect(result.provenance.some((item) => item.sourcePath === "script[0]#flight:1.name")).toBe(true);
+  });
+
   test("uses cooked static template chunks", () => {
     const flight = `0:{"author":"$1"}\n1:{"name":"Template Writer"}`;
     const result = parseHtml({ html: `<script>self.__next_f.push([1, \`${flight}\`])</script>`, pageUrl: page });

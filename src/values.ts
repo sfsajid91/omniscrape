@@ -109,7 +109,8 @@ function authorAboutSlug(url: URL): string | undefined {
 
 export function authorSlugFromUrl(value: string): string | undefined {
   const url = new URL(value);
-  return authorAboutSlug(url) ?? url.pathname.split("/").filter(Boolean).at(-1);
+  const path = url.pathname.replace(/\/page\/\d+\/?$/i, "/");
+  return authorAboutSlug(url) ?? path.split("/").filter(Boolean).at(-1);
 }
 
 export function isAuthorProfileUrl(value: string): boolean {
@@ -200,6 +201,20 @@ function parseMatchedDate(
 }
 
 function parseFormattedDateString(raw: string): Date | undefined {
+  const hyphenated = /^(\d{1,2})-([a-z]{3,9})-(\d{4})$/i.exec(raw);
+  if (hyphenated) {
+    const month = MONTH_NUMBERS.get(hyphenated[2]!.toLowerCase());
+    return month ? parseMatchedDate(raw, Number(hyphenated[3]), month, Number(hyphenated[1])) : undefined;
+  }
+
+  const asctime = /^(?:[a-z]{3}\s+)?([a-z]{3,9})\s+(\d{1,2})\s+(\d{1,2}:\d{2}:\d{2})\s+(UTC|GMT)\s+(\d{4})$/i.exec(raw);
+  if (asctime) {
+    const month = MONTH_NUMBERS.get(asctime[1]!.toLowerCase());
+    return month
+      ? parseMatchedDate(raw, Number(asctime[5]), month, Number(asctime[2]), ` ${asctime[3]} ${asctime[4]}`)
+      : undefined;
+  }
+
   const ym = /^(\d{4})-(\d{1,2})$/.exec(raw);
   if (ym) {
     return parseMatchedDate(raw, Number(ym[1]), Number(ym[2]), 1);
@@ -657,6 +672,36 @@ function isValidScalarCodePoint(cp: number): boolean {
   return Number.isInteger(cp) && cp > 0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff);
 }
 
+const HTML_C1_REPLACEMENTS = new Map<number, number>([
+  [0x80, 0x20ac],
+  [0x82, 0x201a],
+  [0x83, 0x0192],
+  [0x84, 0x201e],
+  [0x85, 0x2026],
+  [0x86, 0x2020],
+  [0x87, 0x2021],
+  [0x88, 0x02c6],
+  [0x89, 0x2030],
+  [0x8a, 0x0160],
+  [0x8b, 0x2039],
+  [0x8c, 0x0152],
+  [0x8e, 0x017d],
+  [0x91, 0x2018],
+  [0x92, 0x2019],
+  [0x93, 0x201c],
+  [0x94, 0x201d],
+  [0x95, 0x2022],
+  [0x96, 0x2013],
+  [0x97, 0x2014],
+  [0x98, 0x02dc],
+  [0x99, 0x2122],
+  [0x9a, 0x0161],
+  [0x9b, 0x203a],
+  [0x9c, 0x0153],
+  [0x9e, 0x017e],
+  [0x9f, 0x0178],
+]);
+
 export function decodeEntities(value: string): string {
   if (!CHARACTER_REFERENCE.test(value)) return value;
   const fallbackNames: string[] = [];
@@ -687,11 +732,11 @@ export function decodeEntities(value: string): string {
     const entity = match.slice(1, -1);
     if (entity.startsWith("#x") || entity.startsWith("#X")) {
       const cp = parseInt(entity.slice(2), 16);
-      return isValidScalarCodePoint(cp) ? String.fromCodePoint(cp) : match;
+      return isValidScalarCodePoint(cp) ? String.fromCodePoint(HTML_C1_REPLACEMENTS.get(cp) ?? cp) : match;
     }
     if (entity.startsWith("#")) {
       const cp = parseInt(entity.slice(1), 10);
-      return isValidScalarCodePoint(cp) ? String.fromCodePoint(cp) : match;
+      return isValidScalarCodePoint(cp) ? String.fromCodePoint(HTML_C1_REPLACEMENTS.get(cp) ?? cp) : match;
     }
     const mapped = NAMED_ENTITIES.get(entity) ?? decodedFallbacks.get(entity);
     return mapped !== undefined ? mapped : match;

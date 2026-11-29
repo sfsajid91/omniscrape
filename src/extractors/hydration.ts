@@ -473,7 +473,7 @@ function collect(
       if (candidate)
         pushAuthorCandidate(
           currentRelation
-            ? { ...candidate, authorshipGroups: [hydrationAuthorshipGroup(source, path, parentKey)] }
+            ? { ...candidate, authorshipGroups: [hydrationAuthorshipGroup(source, current.path, parentKey)] }
             : candidate,
           combined,
           `${path}.profile`,
@@ -506,7 +506,7 @@ function collect(
       if (candidate)
         pushAuthorCandidate(
           currentRelation
-            ? { ...candidate, authorshipGroups: [hydrationAuthorshipGroup(source, path, parentKey)] }
+            ? { ...candidate, authorshipGroups: [hydrationAuthorshipGroup(source, current.path, parentKey)] }
             : candidate,
           candidateObj,
           path,
@@ -597,11 +597,7 @@ function isAuthorProfileResource(value: Record<string, unknown>): boolean {
 function hasExplicitDifferentUrl(value: Record<string, unknown>, context: PageContext): boolean {
   const explicit = [value.url, value.profileUrl].map((item) => httpUrl(item, context.baseUrl)).find(Boolean);
   if (!explicit) return false;
-  try {
-    return new URL(explicit).href !== new URL(context.pageUrl).href;
-  } catch {
-    return true;
-  }
+  return comparableHttpUrl(explicit) !== comparableHttpUrl(context.pageUrl);
 }
 
 function hydrationAuthorshipGroup(source: string, path: string, parentKey?: string): string {

@@ -8,6 +8,7 @@ export function decodeNuxt3(serialized: string, context: PageContext, path: stri
     if (
       !Array.isArray(graph) ||
       graph.length > context.limits.maxDecodeNodes ||
+      ((graph[0] === "Reactive" || graph[0] === "Ref") && graph[1] !== null && typeof graph[1] === "object") ||
       !nuxtGraphWithinLimits(graph, context)
     ) {
       throw new Error("Nuxt graph limit");
@@ -78,6 +79,7 @@ export function nuxtGraphWithinLimits(graph: unknown[], context: PageContext): b
     if (Array.isArray(value)) {
       if (value.length > maxNodes) return false;
       const tag = typeof value[0] === "string" ? value[0] : undefined;
+      if (tag && value[1] !== null && typeof value[1] === "object") return false;
       let start = 0;
       let step = 1;
       let end = value.length;

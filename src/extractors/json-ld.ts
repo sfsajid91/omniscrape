@@ -671,7 +671,6 @@ function personCandidate(
   }
   const idUrl = httpIdUrl(entity["@id"], context.baseUrl);
   const preferredUrl = explicitUrl ?? fallbackUrl;
-  const identity = preferredUrl && (!idUrl || idUrl.includes("#")) ? preferredUrl : (idUrl ?? preferredUrl);
   let hasIdFragment = false;
   if (idUrl) {
     try {
@@ -683,7 +682,18 @@ function personCandidate(
     !!preferredUrl &&
     comparableHttpUrl(preferredUrl, { preserveFragment: true }) ===
       comparableHttpUrl(idUrl!, { preserveFragment: true });
-  const identityKind = hasIdFragment && (!preferredUrl || sameFragmentAlias) ? "jsonld-id" : undefined;
+  const useGraphId =
+    hasIdFragment && !!preferredUrl && !new URL(preferredUrl).hash && !isAuthorProfileUrl(preferredUrl);
+  const identity = useGraphId
+    ? idUrl
+    : preferredUrl && (!idUrl || idUrl.includes("#"))
+      ? preferredUrl
+      : (idUrl ?? preferredUrl);
+  const identityKind =
+    (hasIdFragment && (!preferredUrl || useGraphId || sameFragmentAlias || new URL(preferredUrl).hash)) ||
+    (!idUrl && !!preferredUrl && new URL(preferredUrl).hash.length > 1 && !isAuthorProfileUrl(preferredUrl))
+      ? "jsonld-id"
+      : undefined;
   return {
     profile,
     identity,

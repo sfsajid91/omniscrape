@@ -206,6 +206,7 @@ const ROLE_MODIFIER_WORDS = new Set([
   "technology",
   "science",
   "health",
+  "wellness",
   "medical",
   "climate",
   "environment",
@@ -342,7 +343,13 @@ function splitBylineNames(raw: string, separator?: string): string[] {
       if (cleaned) merged.push(cleaned);
     }
   } else {
-    const tokens = stripped.split(/(\s*(?:,\s*(?:and|&)\s+|,|\||\s+(?:and|&)\s+)\s*)/i);
+    const withoutTitles = stripped
+      .split(",")
+      .filter((part, index) => {
+        return index === 0 || !isJobTitle(part, true);
+      })
+      .join(",");
+    const tokens = withoutTitles.split(/(\s*(?:,\s*(?:and|&)\s+|,|\||\s+(?:and|&)\s+)\s*)/i);
     for (let i = 0; i < tokens.length; i += 2) {
       const segment = text(tokens[i]);
       const prevDelimiter = i > 0 ? (tokens[i - 1] ?? "") : "";
@@ -403,7 +410,7 @@ const BLOCK_TAGS = new Set([
 
 function isUnwantedBylineElement(element: ParserElement): boolean {
   const tag = element.localName;
-  if (tag === "button" || tag === "svg" || tag === "time") return true;
+  if (tag === "button" || tag === "svg" || tag === "time" || tag === "script" || tag === "style") return true;
   if (hasOrganizationItemType(element)) return true;
   if (tag === "a" && (element.getAttribute("href") ?? "").trim().toLowerCase().startsWith("mailto:")) return true;
   if (element.hasAttribute("data-email")) return true;
@@ -678,9 +685,11 @@ function currentArticleUrls(context: PageContext): Set<string> {
 function isListingAttributionScope(scope: ParserElement, currentUrls: ReadonlySet<string>, baseUrl: string): boolean {
   const article = scope.closest("article, [role='article']");
   if (!article) return false;
-  const headingLink = article.querySelector(
-    "h1 a[href], h2 a[href], h3 a[href], h4 a[href], a[href] h1, a[href] h2, a[href] h3, a[href] h4",
-  );
+  const headingLink = Array.from(
+    article.querySelectorAll(
+      "h1 a[href], h2 a[href], h3 a[href], h4 a[href], a[href] h1, a[href] h2, a[href] h3, a[href] h4",
+    ),
+  ).find((element) => !isExcludedAttributionScope(element) && element.closest("article, [role='article']") === article);
   const anchor = headingLink ? (headingLink.localName === "a" ? headingLink : headingLink.closest("a[href]")) : null;
   const headingUrl = httpUrl(anchor?.getAttribute("href"), baseUrl);
   return !!headingUrl && !currentUrls.has(normalizeArticleUrl(headingUrl));
@@ -821,7 +830,7 @@ function extractAuthors(context: PageContext, domProfile: DomProfileClassificati
     const authorshipGroup = `meta:${metaKey || metaAuthor.path}`;
     const parts = splitBylineNames(metaAuthor.value, metaAuthor.separator);
     for (const raw of parts) {
-      if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|\/)/i.test(raw) && httpUrl(raw, context.baseUrl)) continue;
+      if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|\/)/i.test(raw)) continue;
       const name = personName(raw);
       if (!name) continue;
       candidates.push({
@@ -895,7 +904,7 @@ function authorsFromScope(
     isValidProfileNameCandidate(element, context),
   );
   const names = rawNames.filter((element) => !isInsideOrganizationScope(element, scope));
-  if (rawNames.length > 0 && names.length === 0) return [];
+  if (rawNames.length > 0 && names.length === 0 && !text(cleanBylineText(scope))) return [];
   const separateNames = names.filter((element) => !names.some((other) => other !== element && other.contains(element)));
   if (separateNames.length > 1) return linkedAnchorCandidates(separateNames, context, currentUrls, authorshipGroup);
   const archivedBioScope = scope.matches("header.contentheader--archived-bio") && profilePath;
@@ -1084,7 +1093,7 @@ function authorsFromScope(
   if (authorEmails.length) {
     profile.emails = authorEmails;
   }
-  const linkedProfile = scopedProfileUrl(scope, context, currentUrls);
+  const linkedProfile = pageProfileScope ? undefined : scopedProfileUrl(scope, context, currentUrls);
   const identity = linkedProfile?.url ?? (pageProfileScope ? context.pageUrl : undefined);
   if (identity) {
     const slug = authorSlugFromUrl(identity);
@@ -1124,13 +1133,13 @@ function linkedAnchorCandidates(
   const candidates: AuthorCandidate[] = [];
   for (const element of elements) {
     const anchor = element.localName === "a" && element.hasAttribute("href") ? element : element.closest("a[href]");
-    if (!anchor || isListingAttributionScope(element, currentUrls, context.baseUrl)) continue;
-    const name = personName(element.getAttribute("content") ?? element.textContent);
+    if (isListingAttributionScope(element, currentUrls, context.baseUrl)) continue;
+    const name = personName(element.getAttribute("content") ?? cleanBylineText(element));
     if (!name) continue;
-    const identity = httpUrl(anchor.getAttribute("href"), context.baseUrl);
+    const identity = anchor ? httpUrl(anchor.getAttribute("href"), context.baseUrl) : undefined;
     const profile: AuthorCandidate["profile"] = { name, socials: [] };
     const evidence: AuthorCandidate["evidence"] = { name: ev("dom-author", elementPath(element), "byline", "high") };
-    if (identity) {
+    if (identity && anchor) {
       const slug = authorSlugFromUrl(identity);
       if (slug) {
         profile.slug = slug;
@@ -1154,7 +1163,7 @@ function unmarkedLinkedBylines(
 ): AuthorCandidate[] {
   const candidates: AuthorCandidate[] = [];
   for (const paragraph of doc.querySelectorAll("p")) {
-    const paragraphText = text(paragraph.textContent) ?? "";
+    const paragraphText = text(cleanBylineText(paragraph)) ?? "";
     if (paragraphText.length > 120) continue;
     const hasAuthorClass = /\b(?:byline|author|contributor)\b/i.test(paragraph.className || "");
     const startsWithByline = /^(?:[Bb][Yy]|[Ww][Rr][Ii][Tt][Tt][Ee][Nn]\s+[Bb][Yy])\s*:?\s+[\p{Lu}\p{Lt}\p{Lo}]/u.test(
@@ -1174,7 +1183,17 @@ function unmarkedLinkedBylines(
         isListingAttributionScope(anchor, currentUrls, context.baseUrl)
       )
         continue;
-      const name = personName(anchor.textContent);
+      const rawHref = (anchor.getAttribute("href") ?? "").trim();
+      if (/^mailto:/i.test(rawHref)) continue;
+      const anchorText = text(cleanBylineText(anchor)) ?? "";
+      const position = paragraphText.indexOf(anchorText);
+      const preceding = paragraphText.slice(0, position);
+      if (
+        position < 0 ||
+        (preceding.trim() && !/^(?:written\s+by|by)\s*:?\s*$/i.test(preceding) && !/(?:,|\band|&)\s*$/i.test(preceding))
+      )
+        continue;
+      const name = personName(anchorText);
       if (!name) continue;
       const href = httpUrl(anchor.getAttribute("href"), context.baseUrl);
       const social = socialLink(href, context.baseUrl);

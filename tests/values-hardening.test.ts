@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { parseHtml } from "../src/parse";
 import {
+  authorSlugFromUrl,
   dateString,
   decodeEntities,
   emailAddress,
@@ -75,6 +76,12 @@ describe("text and personName hardening", () => {
 });
 
 describe("dateString and numericDate hardening", () => {
+  test("accepts hyphenated day-month and UTC asctime dates", () => {
+    expect(dateString("01-May-2024")).toBe("2024-05-01T00:00:00.000Z");
+    expect(dateString("Thu Nov 26 10:12:33 UTC 2026")).toBe("2026-11-26T10:12:33.000Z");
+    expect(dateString("31-Feb-2024")).toBeUndefined();
+  });
+
   test("parses 9-digit Unix seconds and rejects small non-compact numeric timestamps", () => {
     expect(dateString(999_999_999)).toBe("2001-09-09T01:46:39.000Z");
     expect(dateString("999999999")).toBe("2001-09-09T01:46:39.000Z");
@@ -207,6 +214,10 @@ describe("socialLink hardening", () => {
     }
   });
 
+  test("extracts the author slug from a paginated profile URL", () => {
+    expect(authorSlugFromUrl("https://example.com/authors/alice/page/2")).toBe("alice");
+  });
+
   test("normalizes localized LinkedIn and /about paths on Substack and Medium", () => {
     expect(socialLink("https://www.linkedin.com/in/alice-reporter/en", base)).toEqual({
       platform: "linkedin",
@@ -314,6 +325,7 @@ describe("decodeEntities and stripHtml hardening", () => {
   });
 
   test("preserves invalid scalar references, avoids legacy prefix corruption, and does not drop entities after many unknowns", () => {
+    expect(decodeEntities("O&#146;Brien &#x80;")).toBe("O’Brien €");
     expect(decodeEntities("&#xD800;&#xDFFF;&#55296;&#57343;&#0;&#x110000;")).toBe(
       "&#xD800;&#xDFFF;&#55296;&#57343;&#0;&#x110000;",
     );

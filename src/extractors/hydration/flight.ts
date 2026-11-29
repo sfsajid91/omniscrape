@@ -177,6 +177,9 @@ export function parseFlightRecords(
   const stream = chunks.map((chunk) => chunk.text).join("");
   let rangeIndex = 0;
   const sourcePathAt = (offset: number): string => {
+    while (rangeIndex > 0 && offset < ranges[rangeIndex - 1]!.end) {
+      rangeIndex--;
+    }
     while (rangeIndex < ranges.length && offset >= ranges[rangeIndex]!.end) {
       rangeIndex++;
     }
