@@ -12,7 +12,7 @@ import {
   type ReviewAuthor,
   type TechStack,
 } from "../types";
-import { comparableHttpUrl, foldLatinDiacritics } from "../values";
+import { comparableHttpUrl, foldLatinDiacritics, isAuthorProfileUrl } from "../values";
 import { isIndividualProfileUrl, type PageContext } from "./context";
 import type { AuthorCandidate, ExtractedData, ValueEvidence } from "./evidence";
 
@@ -992,11 +992,12 @@ function resolveAuthors(
     for (const member of members) {
       const id = candidateIdentity(member);
       const name = member.profile.name ? normalizeName(member.profile.name) : undefined;
+      const allowPageUrl = member.evidence.name?.scope === "profile" || isAuthorProfileUrl(context.pageUrl);
       const claimedUrls = matches.claimedUrls(member);
       let hasIndividualClaimedUrl = false;
       for (const url of claimedUrls) {
         if (url !== id && seenIds.has(url)) return true;
-        if (isIndividualProfileUrl(url, context)) {
+        if (isIndividualProfileUrl(url, context, allowPageUrl)) {
           hasIndividualClaimedUrl = true;
           if (name) {
             const claimKey = `${url}\0${name}`;
@@ -1007,7 +1008,7 @@ function resolveAuthors(
       }
       if (member.identityKind === "jsonld-id" && id && /^https?:\/\//i.test(id)) {
         const base = comparableHttpUrl(id);
-        if (base && name && isIndividualProfileUrl(base, context)) {
+        if (base && name && isIndividualProfileUrl(base, context, allowPageUrl)) {
           const claimKey = `${base}\0${name}`;
           if (base !== id && seenNamedIds.has(claimKey)) return true;
           if (!hasIndividualClaimedUrl) {

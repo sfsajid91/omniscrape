@@ -378,7 +378,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         if (!isRelatedPerson(linked.value)) continue;
         const key = entityKey(linked.value, linked.path, context);
         primaryPersonKeys.add(key);
-        primaryPersonScopes.set(key, "byline");
+        if (primaryPersonScopes.get(key) !== "profile") primaryPersonScopes.set(key, "byline");
         const groups = primaryPersonGroups.get(key) ?? [];
         if (!groups.includes(group)) groups.push(group);
         primaryPersonGroups.set(key, groups);

@@ -191,9 +191,14 @@ function getPageScope(context: PageContext): PageScope {
     try {
       const parsed = new URL(comparable);
       pageHosts.add(parsed.host.toLowerCase().replace(/^www\./, ""));
+      const unpaginatedPath = parsed.pathname.replace(/\/page\/\d+\/?$/i, "/");
       if (parsed.search && parsed.pathname.split("/").filter(Boolean).length > 0) {
         const queryless = comparableHttpUrl(`${parsed.origin}${parsed.pathname}`);
         if (queryless) pageUrls.add(queryless);
+      }
+      if (unpaginatedPath !== parsed.pathname && unpaginatedPath.split("/").filter(Boolean).length > 0) {
+        const unpaginated = comparableHttpUrl(`${parsed.origin}${unpaginatedPath}`);
+        if (unpaginated) pageUrls.add(unpaginated);
       }
     } catch {
       /* Invalid URL. */
@@ -217,6 +222,7 @@ export function isIndividualProfileUrl(url: string, context: PageContext, allowP
   try {
     const parsed = new URL(comparable);
     const segments = parsed.pathname
+      .replace(/\/page\/\d+\/?$/i, "/")
       .split("/")
       .filter(Boolean)
       .map((segment) => segment.toLowerCase());

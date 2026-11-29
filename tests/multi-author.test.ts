@@ -2075,5 +2075,129 @@ describe("confirmed authors array", () => {
     });
     expect(authorCanonicalCustom.authors).toHaveLength(1);
     expect(authorCanonicalCustom.review).toEqual([]);
+
+    // Path-paginated collective directory URLs (/team/page/2) are rejected like /team
+    const teamPage2Split = parseHtml({
+      pageUrl: "https://example.com/team/page/2",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Person",
+            "@id": "https://example.com/authors/alex",
+            name: "Alex Smith",
+            url: "https://example.com/team/page/2",
+          },
+          {
+            "@type": "Person",
+            "@id": "https://example.com/authors/alex",
+            url: "https://example.com/authors/alex",
+            email: "alex@example.org",
+          },
+        ],
+      }),
+    });
+    expect(teamPage2Split.author).toMatchObject({ name: "Alex Smith", email: "alex@example.org" });
+    expect(teamPage2Split.authors).toHaveLength(1);
+
+    const teamPage2NoMerge = parseHtml({
+      pageUrl: "https://example.com/team/page/2",
+      html: `${ld({
+        "@context": "https://schema.org",
+        "@type": "Person",
+        "@id": "#alice",
+        name: "Alice Doe",
+        url: "https://example.com/team/page/2",
+        email: "alice@example.org",
+      })}<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+        props: { pageProps: { author: { name: "Alice Doe", url: "https://example.com/team/page/2", bio: "Merged" } } },
+      })}</script>`,
+    });
+    expect(teamPage2NoMerge.author.name).toBe("Unknown Author");
+
+    const teamPage2Coauthors = parseHtml({
+      pageUrl: "https://example.com/news/story-1",
+      html: ld({
+        "@type": "NewsArticle",
+        url: "https://example.com/news/story-1",
+        author: [
+          {
+            "@type": "Person",
+            "@id": "https://example.com/team/page/2#p1",
+            name: "Alex Smith",
+            url: "https://example.com/team/page/2",
+            email: "a1@example.org",
+          },
+          {
+            "@type": "Person",
+            "@id": "https://example.com/team/page/2#p2",
+            name: "Alex Smith",
+            url: "https://example.com/team/page/2",
+            email: "a2@example.org",
+          },
+        ],
+      }),
+    });
+    expect(teamPage2Coauthors.authors.map(({ email }) => email)).toEqual(["a1@example.org", "a2@example.org"]);
+
+    // ProfilePage scope is never clobbered by a following Article regardless of @graph order
+    const graphNodes: Record<string, unknown> = {
+      ProfilePage: { "@type": "ProfilePage", mainEntity: { "@id": "#alex" } },
+      Person: {
+        "@type": "Person",
+        "@id": "#alex",
+        name: "Alex Smith",
+        url: "https://example.com/columnists/alex",
+        email: "alex@example.org",
+      },
+      Article: { "@type": "Article", headline: "A Column", author: { "@id": "#alex" } },
+    };
+    for (const order of ["ProfilePage,Person,Article", "Person,ProfilePage,Article", "Person,Article,ProfilePage"]) {
+      const res = parseHtml({
+        pageUrl: "https://example.com/columnists/alex",
+        html: `${ld({ "@context": "https://schema.org", "@graph": order.split(",").map((k) => graphNodes[k]) })}<script id="__NEXT_DATA__" type="application/json">${JSON.stringify(
+          {
+            props: {
+              pageProps: {
+                author: { name: "Alex Smith", url: "https://example.com/columnists/alex", bio: "Senior Columnist" },
+              },
+            },
+          },
+        )}</script>`,
+      });
+      expect(res.author).toMatchObject({ name: "Alex Smith", email: "alex@example.org", bio: "Senior Columnist" });
+      expect(res.review).toEqual([]);
+    }
+
+    // hasConflictingExactIdentity honors allowPageUrl on isAuthorProfileUrl pages with custom canonical URLs
+    for (const ids of [
+      ["https://example.com/columnists/alex#a1", "https://example.com/columnists/alex#a2"],
+      ["urn:author:1", "urn:author:2"],
+    ] as const) {
+      const res = parseHtml({
+        pageUrl: "https://example.com/author/alex",
+        html: `<link rel="canonical" href="https://example.com/columnists/alex">${ld({
+          "@type": "NewsArticle",
+          url: "https://example.com/author/alex",
+          author: [
+            {
+              "@type": "Person",
+              "@id": ids[0],
+              name: "Alex Smith",
+              url: "https://example.com/columnists/alex",
+              email: "a1@example.org",
+            },
+            {
+              "@type": "Person",
+              "@id": ids[1],
+              name: "Alex Smith",
+              url: "https://example.com/columnists/alex",
+              email: "a2@example.org",
+            },
+          ],
+        })}`,
+      });
+      expect(res.authors).toEqual([]);
+    }
   });
 });
