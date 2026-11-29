@@ -630,7 +630,11 @@ function consolidateReview(
     if (group) {
       group.candidates.push(candidate);
       for (const field of AUTHOR_FIELDS) {
-        if (group.profile[field] === undefined && candidate.profile[field] !== undefined && candidate.evidence[field]) {
+        if (
+          (group.profile[field] === undefined || (field === "name" && group.evidencedFields.name === undefined)) &&
+          candidate.profile[field] !== undefined &&
+          candidate.evidence[field]
+        ) {
           if (field === "id") group.profile.id = candidate.profile.id;
           else group.profile[field] = String(candidate.profile[field]);
         }

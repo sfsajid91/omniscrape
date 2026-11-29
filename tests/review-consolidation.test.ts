@@ -237,4 +237,40 @@ describe("review evidence consolidation", () => {
     expect(conflicts[count - 1]?.author.email).toBe(`alice${count - 1}@example.org`);
     expect(elapsedMs).toBeLessThan(1000);
   });
+
+  test("preserves evidenced author.name regardless of whether a nameless fragment precedes a named fragment", () => {
+    const article = {
+      "@type": "NewsArticle",
+      url: page,
+      headline: "Story",
+      author: { "@type": "Person", "@id": "#alice", name: "Alice Main" },
+    };
+    const namelessFirst = parseHtml({
+      pageUrl: page,
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          article,
+          { "@type": "Person", "@id": "#bob", email: "bob@example.org" },
+          { "@id": "#bob", name: "Bob Other" },
+        ],
+      }),
+    });
+    const namedFirst = parseHtml({
+      pageUrl: page,
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          article,
+          { "@type": "Person", "@id": "#bob", name: "Bob Other" },
+          { "@id": "#bob", email: "bob@example.org" },
+        ],
+      }),
+    });
+
+    expect(namelessFirst.review).toHaveLength(1);
+    expect(namelessFirst.review[0]?.author).toMatchObject({ name: "Bob Other", email: "bob@example.org" });
+    expect(namedFirst.review).toHaveLength(1);
+    expect(namedFirst.review[0]?.author).toMatchObject({ name: "Bob Other", email: "bob@example.org" });
+  });
 });
