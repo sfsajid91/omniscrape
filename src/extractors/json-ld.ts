@@ -929,10 +929,18 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
       const urlMatchesPage =
         hasProfileRootFragment &&
         fragments.some((fragment) => isRelatedPerson(fragment) && personUrlMatchesPage(fragment.value, context));
+      const anyFragmentHasUrl = fragments.some(
+        (fragment) => isRelatedPerson(fragment) && !!httpUrl(fragment.value.url, context.baseUrl),
+      );
       const anyFragmentHasIndividualUrl = fragments.some((fragment) => {
         if (!isRelatedPerson(fragment)) return false;
         const url = httpUrl(fragment.value.url, context.baseUrl);
         return !!url && isIndividualProfileUrl(url, context, true);
+      });
+      const anyFragmentHasFragmentlessIdUrl = fragments.some((fragment) => {
+        if (!isRelatedPerson(fragment)) return false;
+        const idUrl = httpIdUrl(fragment.value["@id"], context.baseUrl);
+        return !!idUrl && !hasUrlFragment(idUrl);
       });
       const rootIdMatchesPage =
         !hasCurrentArticle &&
@@ -981,7 +989,10 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           profileRootPaths.has(fragment.path) &&
           (urlMatchesPage ||
             rootIdMatchesPage ||
-            (!fragmentUrl && !anyFragmentHasIndividualUrl && isIndividualProfileUrl(context.pageUrl, context, true)));
+            (!fragmentUrl &&
+              !anyFragmentHasUrl &&
+              (!anyFragmentHasFragmentlessIdUrl || webPageMainEntityKeys.has(key)) &&
+              isIndividualProfileUrl(context.pageUrl, context, true)));
         const pageBound =
           !isSubordinateUpdatePerson &&
           !isPublisherMatchingPerson &&

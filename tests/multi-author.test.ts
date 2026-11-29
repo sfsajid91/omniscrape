@@ -5238,5 +5238,54 @@ describe("confirmed authors array", () => {
       }),
     });
     expect(splitListItemWithPageUrl.author.name).toBe("Unknown Author");
+
+    // Split Person with collective-directory or homepage url does not bypass rootProfile guard
+    for (const badUrl of ["https://example.com/team", "https://example.com/"]) {
+      const splitStaff = parseHtml({
+        pageUrl: "https://example.com/authors/alice",
+        html: ld({
+          "@context": "https://schema.org",
+          "@graph": [
+            { "@type": "Person", "@id": "#staff", name: "Editorial Staff" },
+            { "@id": "#staff", url: badUrl },
+          ],
+        }),
+      });
+      expect(splitStaff.author.name).toBe("Unknown Author");
+    }
+
+    // Root Person with non-matching fragmentless HTTP @id does not promote via URL-less rootProfile fallback, while WebPage.mainEntity still resolves
+    const otherAuthorIdOnProfile = parseHtml({
+      pageUrl: "https://example.com/authors/alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/stories/bob-story",
+            headline: "Bob Story",
+            author: { "@id": "https://example.com/authors/bob" },
+          },
+          { "@type": "Person", "@id": "https://example.com/authors/bob", name: "Bob Other" },
+        ],
+      }),
+    });
+    expect(otherAuthorIdOnProfile.author.name).toBe("Unknown Author");
+
+    const webPageMainEntityOpaqueId = parseHtml({
+      pageUrl: "https://example.com/about-alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebPage",
+            url: "https://example.com/about-alice",
+            mainEntity: { "@id": "https://example.com/entities/42" },
+          },
+          { "@type": "Person", "@id": "https://example.com/entities/42", name: "Alice MainEntity" },
+        ],
+      }),
+    });
+    expect(webPageMainEntityOpaqueId.author.name).toBe("Alice MainEntity");
   });
 });
