@@ -1450,13 +1450,52 @@ describe("confirmed authors array", () => {
         ],
       }),
     });
-    expect(splitUrlLessConflictNameless.author).toMatchObject({ name: "Alice Reporter", email: "one@example.org" });
+    expect(splitUrlLessConflictNameless.author.name).toBe("Alice Reporter");
+    expect(splitUrlLessConflictNameless.author.email).toBeUndefined();
+    expect(splitUrlLessConflictNameless.author.emails?.sort()).toEqual(["one@example.org", "two@example.org"]);
     expect(
       splitUrlLessConflictNameless.review.some(
         ({ reason, provenance }) =>
-          reason === "different_identity" && provenance.some(({ value }) => value === "two@example.org"),
+          reason === "conflicting_value" && provenance.some(({ value }) => value === "two@example.org"),
       ),
     ).toBe(true);
+
+    const splitUrlLessCoauthorConflictEmail = parseHtml({
+      pageUrl,
+      html: `${ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "NewsArticle", url: pageUrl, author: [{ "@id": "_:alice" }, { "@id": "_:bob" }] },
+          { "@type": "Person", "@id": "_:alice", name: "Alice Reporter", email: "a1@example.org" },
+          { "@type": "Person", "@id": "_:alice", name: "Alice Reporter", email: "a2@example.org" },
+          { "@type": "Person", "@id": "_:bob", name: "Bob Writer", email: "bob@example.org" },
+        ],
+      })}<div class="byline">By Alice Reporter and Bob Writer</div>`,
+    });
+    expect(splitUrlLessCoauthorConflictEmail.author.name).toBe("Unknown Author");
+    expect(splitUrlLessCoauthorConflictEmail.authors).toHaveLength(2);
+    expect(splitUrlLessCoauthorConflictEmail.authors[0]?.name).toBe("Alice Reporter");
+    expect(splitUrlLessCoauthorConflictEmail.authors[0]?.email).toBeUndefined();
+    expect(splitUrlLessCoauthorConflictEmail.authors[0]?.emails?.sort()).toEqual(["a1@example.org", "a2@example.org"]);
+    expect(splitUrlLessCoauthorConflictEmail.authors[1]).toMatchObject({
+      name: "Bob Writer",
+      email: "bob@example.org",
+    });
+    expect(splitUrlLessCoauthorConflictEmail.review.some(({ reason }) => reason === "conflicting_value")).toBe(true);
+
+    const splitUrlLessCoauthorConflictName = parseHtml({
+      pageUrl,
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "NewsArticle", url: pageUrl, author: [{ "@id": "_:alice" }, { "@id": "_:bob" }] },
+          { "@type": "Person", "@id": "_:alice", name: "Alice One", email: "a1@example.org" },
+          { "@type": "Person", "@id": "_:alice", name: "Alice Two", email: "a2@example.org" },
+          { "@type": "Person", "@id": "_:bob", name: "Bob Writer", email: "bob@example.org" },
+        ],
+      }),
+    });
+    expect(splitUrlLessCoauthorConflictName.authors).toEqual([]);
 
     // Split URL-less _:alice with self-conflicting names rejects co-author promotion
     const splitUrlLessConflictName = parseHtml({
@@ -1565,5 +1604,51 @@ describe("confirmed authors array", () => {
       DEFAULT_LIMITS,
     );
     expect(isIndividualProfileUrl("https://example.com/authors/alice#bio", paginatedAuthorContext)).toBe(true);
+
+    // Root query-routed author URLs (/?author=42#bio) remain individual profile URLs while bare same-host homepages stay rejected
+    const rootQueryReconcile = parseHtml({
+      pageUrl: "https://example.com/?p=123",
+      html: `${ld({
+        "@type": "NewsArticle",
+        url: "https://example.com/?p=123",
+        author: { "@type": "Person", name: "Alice Reporter", url: "https://example.com/?author=42#bio" },
+      })}<a rel="author" href="https://example.com/?author=42">Alice Reporter</a>`,
+    });
+    expect(rootQueryReconcile.author.name).toBe("Alice Reporter");
+    expect(rootQueryReconcile.authors).toHaveLength(1);
+    expect(rootQueryReconcile.review).toEqual([]);
+
+    const rootQueryCoauthorGuard = parseHtml({
+      pageUrl: "https://example.com/?p=123",
+      html: ld({
+        "@type": "NewsArticle",
+        url: "https://example.com/?p=123",
+        author: [
+          {
+            "@type": "Person",
+            "@id": "https://example.com/?author=42#a1",
+            name: "Alex Smith",
+            email: "a1@example.com",
+          },
+          {
+            "@type": "Person",
+            "@id": "https://example.com/?author=42#a2",
+            name: "Alex Smith",
+            email: "a2@example.com",
+          },
+        ],
+      }),
+    });
+    expect(rootQueryCoauthorGuard.authors).toEqual([]);
+
+    const rootQueryContext = createPageContext(
+      parseHTML("<html></html>").document,
+      "<html></html>",
+      "https://example.com/?p=123",
+      DEFAULT_LIMITS,
+    );
+    expect(isIndividualProfileUrl("https://example.com/?author=42#bio", rootQueryContext)).toBe(true);
+    expect(isIndividualProfileUrl("https://example.com/?p=123#alex-1", rootQueryContext)).toBe(false);
+    expect(isIndividualProfileUrl("https://example.com/#alex-1", rootQueryContext)).toBe(false);
   });
 });

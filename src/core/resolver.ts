@@ -723,10 +723,27 @@ function resolveAuthor(
     return { name: "Unknown Author", socials: [] };
   }
 
+  const matchedFragmentGroups = new Set<string>();
+  for (const candidate of candidates) {
+    if (!candidate.fragmentGroup) continue;
+    const scope = candidate.evidence.name?.scope;
+    if (
+      (identityMatches.has(candidate) &&
+        (!candidate.profile.name || sameName(anchor.profile.name, candidate.profile.name))) ||
+      (!matches.hasConflictedGraph(anchor) &&
+        !hasIdentity(candidate) &&
+        sameName(anchor.profile.name, candidate.profile.name) &&
+        candidate.primary &&
+        (scope === "byline" || scope === "profile"))
+    ) {
+      matchedFragmentGroups.add(candidate.fragmentGroup);
+    }
+  }
   const matching: AuthorCandidate[] = [];
   for (const candidate of candidates) {
     if (
-      identityMatches.has(candidate) &&
+      (identityMatches.has(candidate) ||
+        (!!candidate.fragmentGroup && matchedFragmentGroups.has(candidate.fragmentGroup))) &&
       (!candidate.profile.name || sameName(anchor.profile.name, candidate.profile.name))
     ) {
       matching.push(candidate);
@@ -841,7 +858,10 @@ function uniqueAuthorshipMembers(
 ): AuthorCandidate[] {
   const selected: AuthorCandidate[] = [];
   for (const candidate of candidates) {
-    if (candidate.identity && selected.some((existing) => existing.identity && matches(existing, candidate))) {
+    if (
+      (candidate.identity && selected.some((existing) => existing.identity && matches(existing, candidate))) ||
+      (candidate.fragmentGroup && selected.some((existing) => existing.fragmentGroup === candidate.fragmentGroup))
+    ) {
       continue;
     }
     selected.push(candidate);
@@ -1058,7 +1078,13 @@ function resolveAuthors(
               !!candidate.identity &&
               (!candidate.profile.name || sameName(member.profile.name, candidate.profile.name)),
           )
-      : [member];
+      : member.fragmentGroup
+        ? candidates.filter(
+            (candidate) =>
+              candidate.fragmentGroup === member.fragmentGroup &&
+              (!candidate.profile.name || sameName(member.profile.name, candidate.profile.name)),
+          )
+        : [member];
     const authorProvenance: ProvenanceItem[] = [];
     const authorReview: ReviewAuthor[] = [];
     const resolved = resolveAuthor(context, matching, authorProvenance, authorReview, `authors[${index}]`, matches);

@@ -220,10 +220,10 @@ export function isIndividualProfileUrl(url: string, context: PageContext): boole
       .split("/")
       .filter(Boolean)
       .map((segment) => segment.toLowerCase());
-    if (segments.length === 0) {
+    if (segments.length === 0 && !parsed.search) {
       return !pageHosts.has(parsed.host.toLowerCase().replace(/^www\./, ""));
     }
-    if (COLLECTIVE_DIRECTORY_SEGMENTS.has(segments[segments.length - 1]!)) return false;
+    if (segments.length > 0 && COLLECTIVE_DIRECTORY_SEGMENTS.has(segments[segments.length - 1]!)) return false;
     if (isAuthorProfileUrl(comparable)) return true;
     return !pageUrls.has(comparable);
   } catch {

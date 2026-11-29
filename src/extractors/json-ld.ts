@@ -547,13 +547,28 @@ function areCandidatesCompatible(group: AuthorCandidate[]): boolean {
   return true;
 }
 
+function hasConflictingNames(group: AuthorCandidate[]): boolean {
+  let seen: string | undefined;
+  for (const candidate of group) {
+    if (!candidate.profile.name) continue;
+    const normalized = normalizeAuthorName(candidate.profile.name);
+    if (seen !== undefined && seen !== normalized) return true;
+    seen = normalized;
+  }
+  return false;
+}
+
 function coalesceUrlLessNonHttpAuthors(result: JsonLdResult, groups: Map<string, number[]>): void {
   const removeIndices = new Set<number>();
-  for (const indices of groups.values()) {
+  for (const [scopedId, indices] of groups.entries()) {
     if (indices.length < 2) continue;
     const group = indices.map((index) => result.authors[index]!);
     if (!areCandidatesCompatible(group)) {
-      for (const candidate of group) delete candidate.authorshipGroups;
+      if (hasConflictingNames(group)) {
+        for (const candidate of group) delete candidate.authorshipGroups;
+      } else {
+        for (const candidate of group) candidate.fragmentGroup = scopedId;
+      }
       continue;
     }
     const mergedProfile: Partial<AuthorProfile> = {};

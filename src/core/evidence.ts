@@ -23,6 +23,8 @@ export interface AuthorCandidate {
   socialEvidence?: ValueEvidence[];
   /** Explicit source-level shared authorship relation; never inferred from equal rank. */
   authorshipGroups?: string[];
+  /** Scoped non-HTTP @id shared across un-identified split fragments of the same node. */
+  fragmentGroup?: string;
 }
 
 export interface ArticleCandidate {
