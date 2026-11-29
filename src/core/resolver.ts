@@ -990,19 +990,42 @@ function resolveAuthors(
     };
     const seenIds = new Set<string>();
     const seenNamedIds = new Set<string>();
+    const seenNamedProfileClaimants = new Map<string, AuthorCandidate>();
     const seenCms = new Set<string>();
     for (const member of members) {
       const id = candidateIdentity(member);
+      const name = member.profile.name ? normalizeName(member.profile.name) : undefined;
       if (id) {
         const normalizedId =
           member.identityKind === "jsonld-id" && /^https?:\/\//i.test(id) ? (normalizedExactHttpUrl(id) ?? id) : id;
         if (seenIds.has(id) || (normalizedId !== id && seenIds.has(normalizedId))) return true;
         seenIds.add(id);
         seenIds.add(normalizedId);
-        if (member.profile.name) {
-          const nameKey = normalizeName(member.profile.name);
-          seenNamedIds.add(`${id}\0${nameKey}`);
-          if (normalizedId !== id) seenNamedIds.add(`${normalizedId}\0${nameKey}`);
+        if (name) {
+          seenNamedIds.add(`${id}\0${name}`);
+          if (normalizedId !== id) seenNamedIds.add(`${normalizedId}\0${name}`);
+        }
+      }
+      if (name) {
+        const allowPageUrl = member.evidence.name?.scope === "profile" || isAuthorProfileUrl(context.pageUrl);
+        let hasIndividualClaimedUrl = false;
+        for (const url of matches.claimedUrls(member)) {
+          if (isIndividualProfileUrl(url, context, allowPageUrl)) {
+            hasIndividualClaimedUrl = true;
+            const claimKey = `${url}\0${name}`;
+            const prior = seenNamedProfileClaimants.get(claimKey);
+            if (prior && prior !== member) return true;
+            seenNamedProfileClaimants.set(claimKey, member);
+          }
+        }
+        if (!hasIndividualClaimedUrl && member.identityKind === "jsonld-id" && id && /^https?:\/\//i.test(id)) {
+          const base = comparableProfileUrl(id);
+          if (base && isIndividualProfileUrl(base, context, allowPageUrl)) {
+            const claimKey = `${base}\0${name}`;
+            const prior = seenNamedProfileClaimants.get(claimKey);
+            if (prior && prior !== member) return true;
+            seenNamedProfileClaimants.set(claimKey, member);
+          }
         }
       }
       const cms = matches.cmsId(member);
@@ -1011,7 +1034,6 @@ function resolveAuthors(
         seenCms.add(cms);
       }
     }
-    const seenProfileClaims = new Set<string>();
     const seenIndividualUrls = new Set<string>();
     const cmsSlugClaims = new Set<string>();
     const urlSlugClaims = new Set<string>();
@@ -1022,11 +1044,9 @@ function resolveAuthors(
       const name = member.profile.name ? normalizeName(member.profile.name) : undefined;
       const allowPageUrl = member.evidence.name?.scope === "profile" || isAuthorProfileUrl(context.pageUrl);
       const claimedUrls = matches.claimedUrls(member);
-      let hasIndividualClaimedUrl = false;
       for (const url of claimedUrls) {
         if (url !== id && url !== normalizedMemberId && seenIds.has(url)) return true;
         if (isIndividualProfileUrl(url, context, allowPageUrl)) {
-          hasIndividualClaimedUrl = true;
           const exactUrls = new Set<string>();
           const addExactRaw = (raw: string) => {
             if (comparableProfileUrl(raw) !== url) return;
@@ -1041,21 +1061,19 @@ function resolveAuthors(
             if (seenIndividualUrls.has(exactUrl)) return true;
             seenIndividualUrls.add(exactUrl);
           }
-          if (name) {
-            const claimKey = `${url}\0${name}`;
-            if (seenProfileClaims.has(claimKey)) return true;
-            seenProfileClaims.add(claimKey);
-          }
         }
       }
       if (member.identityKind === "jsonld-id" && id && /^https?:\/\//i.test(id)) {
         const base = comparableProfileUrl(id);
         if (base && name && isIndividualProfileUrl(base, context, allowPageUrl)) {
           const claimKey = `${base}\0${name}`;
-          if (base !== id && base !== normalizedMemberId && seenNamedIds.has(claimKey)) return true;
-          if (!hasIndividualClaimedUrl) {
-            if (seenProfileClaims.has(claimKey)) return true;
-            seenProfileClaims.add(claimKey);
+          const claimant = seenNamedProfileClaimants.get(claimKey);
+          if (
+            base !== id &&
+            base !== normalizedMemberId &&
+            (seenNamedIds.has(claimKey) || (claimant !== undefined && claimant !== member))
+          ) {
+            return true;
           }
         }
       }

@@ -518,7 +518,10 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         const urlIsClean = comparableHttpUrl(url) === key;
         if (
           !existing ||
-          (hasUrlFragment(existing) && (!hasUrlFragment(url) || url < existing)) ||
+          (hasUrlFragment(existing) &&
+            (!hasUrlFragment(url) ||
+              (!existingIsClean && urlIsClean) ||
+              (existingIsClean === urlIsClean && url < existing))) ||
           (!hasUrlFragment(existing) && !hasUrlFragment(url) && !existingIsClean && urlIsClean)
         ) {
           urls.set(key, url);
@@ -695,6 +698,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
     const directItemUrls: string[] = [];
     let hasUnparsedFallbackUrl = false;
     const fallbackItemUrls: string[] = [];
+    let hasUnparsedItemId = false;
     const itemIdUrls: string[] = [];
     for (const frag of itemFragments) {
       if (hasExplicitUrlValue(frag.value.url)) {
@@ -711,10 +715,14 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
       );
       if (resolvedMain.hasUnparsed) hasUnparsedFallbackUrl = true;
       for (const mainUrl of resolvedMain.urls) fallbackItemUrls.push(mainUrl);
+      if (hasUnparsedIdValue(frag.value["@id"], context.baseUrl)) {
+        hasUnparsedItemId = true;
+      }
       const fragIdUrl = httpIdUrl(frag.value["@id"], context.baseUrl);
       if (fragIdUrl) itemIdUrls.push(fragIdUrl);
     }
-    const hasFragmentlessPageId = itemIdUrls.some((url) => !hasUrlFragment(url) && isPageScopeUrl(url, context));
+    const hasFragmentlessPageId =
+      !hasUnparsedItemId && itemIdUrls.some((url) => !hasUrlFragment(url) && isPageScopeUrl(url, context));
     const inItemList = itemFragments.some(isInNonBreadcrumbItemList);
     const isExternalRoleContainer = hasExplicitDirectUrl
       ? hasUnparsedDirectUrl ||
@@ -726,7 +734,9 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           !fallbackItemUrls.every((url) => isPageScopeUrl(url, context))
         : hasFragmentlessPageId
           ? false
-          : inItemList || (itemIdUrls.length > 0 && !itemIdUrls.every((url) => isPageScopeUrl(url, context)));
+          : inItemList ||
+            hasUnparsedItemId ||
+            (itemIdUrls.length > 0 && !itemIdUrls.every((url) => isPageScopeUrl(url, context)));
     const targetRoleSet = isExternalRoleContainer ? listedArticleRolePersonKeys : nonAuthorRolePersonKeys;
     for (const roleField of ["reviewedBy", "editor"] as const) {
       if (item.value[roleField] !== undefined) {
@@ -772,6 +782,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           if (!hasDisqualifiedWebPageType) {
             let hasExplicitWebPageUrl = false;
             let hasUnparsedWebPageUrl = false;
+            let hasUnparsedWebPageId = false;
             const explicitWebPageUrls: string[] = [];
             const webPageIdUrls: string[] = [];
             for (const fragment of rawWebPageFragments) {
@@ -781,6 +792,9 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
                 if (fragUrl) explicitWebPageUrls.push(fragUrl);
                 else hasUnparsedWebPageUrl = true;
               }
+              if (hasUnparsedIdValue(fragment.value["@id"], context.baseUrl)) {
+                hasUnparsedWebPageId = true;
+              }
               const fragIdUrl = httpIdUrl(fragment.value["@id"], context.baseUrl);
               if (fragIdUrl) webPageIdUrls.push(fragIdUrl);
             }
@@ -788,9 +802,11 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
               ? !hasUnparsedWebPageUrl &&
                 explicitWebPageUrls.length > 0 &&
                 explicitWebPageUrls.every((url) => isPageScopeUrl(url, context))
-              : webPageIdUrls.length > 0
-                ? webPageIdUrls.every((url) => isPageScopeUrl(url, context))
-                : true;
+              : hasUnparsedWebPageId
+                ? false
+                : webPageIdUrls.length > 0
+                  ? webPageIdUrls.every((url) => isPageScopeUrl(url, context))
+                  : true;
             if (currentWebPage) {
               for (const fragment of webPageFragments) {
                 if (!rootPaths.has(fragment.path) || subordinateLiveBlogPaths.has(fragment.path)) continue;
@@ -953,6 +969,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
       });
       const anyFragmentHasNonPageIdUrl = fragments.some((fragment) => {
         if (!isRelatedPerson(fragment)) return false;
+        if (hasUnparsedIdValue(fragment.value["@id"], context.baseUrl)) return true;
         const idUrl = httpIdUrl(fragment.value["@id"], context.baseUrl);
         return (
           !!idUrl &&
@@ -1516,6 +1533,14 @@ function hasExplicitUrlValue(value: unknown): boolean {
   return value !== undefined && value !== null && !(typeof value === "string" && value.trim() === "");
 }
 
+function hasUnparsedIdValue(value: unknown, baseUrl: string): boolean {
+  if (!hasExplicitUrlValue(value)) return false;
+  if (typeof value !== "string") return true;
+  const trimmed = value.trim();
+  if (trimmed.startsWith("#") || /^(?:urn:|tag:|did:|doi:|_:)/i.test(trimmed)) return false;
+  return !httpIdUrl(trimmed, baseUrl);
+}
+
 function hasUrlFragment(url: string): boolean {
   return url.includes("#");
 }
@@ -1620,11 +1645,23 @@ function personCandidate(
     sharedUrls.length === 0 && idUrl && !hasUrlFragment(idUrl) && isProfileCandidateUrl(idUrl, context, allowPageUrl)
       ? idUrl
       : undefined;
+  const explicitKey = explicitUrl ? (normalizedPageScopeUrl(explicitUrl) ?? comparableHttpUrl(explicitUrl)) : undefined;
+  const fallbackKey = fallbackUrl ? (normalizedPageScopeUrl(fallbackUrl) ?? comparableHttpUrl(fallbackUrl)) : undefined;
+  const fragmentOf = (url: string): string => {
+    const hashIndex = url.indexOf("#");
+    return hashIndex >= 0 ? url.slice(hashIndex + 1) : "";
+  };
+  const upgradeToFallback =
+    !!fallbackUrl &&
+    !!explicitUrl &&
+    !!fallbackKey &&
+    fallbackKey === explicitKey &&
+    ((hasUrlFragment(explicitUrl) && !hasUrlFragment(fallbackUrl)) ||
+      (fragmentOf(explicitUrl) === fragmentOf(fallbackUrl) &&
+        comparableHttpUrl(explicitUrl) !== explicitKey &&
+        comparableHttpUrl(fallbackUrl) === fallbackKey));
   const profileIdentity = explicitIsProfile
-    ? fallbackUrl &&
-      hasUrlFragment(explicitUrl) &&
-      !hasUrlFragment(fallbackUrl) &&
-      comparableHttpUrl(fallbackUrl) === comparableHttpUrl(explicitUrl)
+    ? upgradeToFallback
       ? fallbackUrl
       : explicitUrl
     : (fallbackUrl ?? idProfileFallback);

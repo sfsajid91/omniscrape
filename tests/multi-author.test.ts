@@ -5888,5 +5888,153 @@ describe("confirmed authors array", () => {
         "https://example.com/authors/alice",
       ]);
     }
+
+    // Unparsed / non-string / non-HTTP @id does not bypass current-page guards on WebPage, CreativeWork, or root Person
+    for (const badId of [
+      ["https://example.com/other-page"],
+      123,
+      "mailto:other@example.com",
+      "https://user:pass@example.com/other-page",
+    ]) {
+      expect(
+        parseHtml({
+          pageUrl: "https://example.com/authors/alice",
+          html: ld({
+            "@context": "https://schema.org",
+            "@graph": [{ "@type": "WebPage", "@id": badId, mainEntity: { "@type": "Person", name: "Bob Other" } }],
+          }),
+        }).author.name,
+      ).toBe("Unknown Author");
+
+      expect(
+        parseHtml({
+          pageUrl: "https://example.com/stories/story-1",
+          html: ld({
+            "@context": "https://schema.org",
+            "@graph": [
+              { "@type": "CreativeWork", "@id": badId, author: { "@id": "#bob" } },
+              { "@type": "Person", "@id": "#bob", name: "Bob Other", url: "https://example.com/stories/story-1" },
+            ],
+          }),
+        }).author.name,
+      ).toBe("Unknown Author");
+
+      expect(
+        parseHtml({
+          pageUrl: "https://example.com/authors/alice",
+          html: ld({ "@context": "https://schema.org", "@type": "Person", "@id": badId, name: "Bob Other" }),
+        }).author.name,
+      ).toBe("Unknown Author");
+    }
+
+    // Valid graph-only / empty @ids still allow root Person on its profile page
+    for (const validGraphId of ["#local", "urn:person:1", "_:b0", null, ""]) {
+      expect(
+        parseHtml({
+          pageUrl: "https://example.com/authors/alice",
+          html: ld({ "@context": "https://schema.org", "@type": "Person", "@id": validGraphId, name: "Alice Good" }),
+        }).author.name,
+      ).toBe("Alice Good");
+    }
+
+    // Split Person upgrades paginated and paginated-fragment explicit profile URLs to clean fallbackUrl
+    for (const [url1, url2, expectedEntity] of [
+      [
+        "https://example.com/authors/alice?page=2#bio",
+        "https://example.com/authors/alice",
+        "https://example.com/authors/alice",
+      ],
+      [
+        "https://example.com/authors/alice?page=2",
+        "https://example.com/authors/alice",
+        "https://example.com/authors/alice",
+      ],
+      [
+        "https://example.com/authors/alice?page=2#bio",
+        "https://example.com/authors/alice#bio",
+        "https://example.com/authors/alice#bio",
+      ],
+    ] as const) {
+      const res = parseHtml({
+        pageUrl: "https://example.com/stories/story-1",
+        html: ld({
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "NewsArticle",
+              url: "https://example.com/stories/story-1",
+              headline: "Story",
+              author: { "@id": "urn:person:1" },
+            },
+            { "@type": "Person", "@id": "urn:person:1", name: "Alice Smith", url: url1 },
+            { "@type": "Person", "@id": "urn:person:1", url: url2 },
+          ],
+        }),
+      });
+      expect(res.provenance.filter((p) => p.field === "author.name").map((p) => p.entity)).toEqual([expectedEntity]);
+    }
+
+    // Same-name co-author conflict: claimed profile URL (or URL-less fragmented @id) vs fragmented @id + other url in either order
+    const urlClaimant = {
+      "@type": "Person",
+      "@id": "#a1",
+      name: "Alice Smith",
+      url: "https://example.com/authors/alice",
+    };
+    const noUrlFragmentClaimant = {
+      "@type": "Person",
+      "@id": "https://example.com/authors/alice#a1",
+      name: "Alice Smith",
+    };
+    const fragmentedOtherUrl = {
+      "@type": "Person",
+      "@id": "https://example.com/authors/alice#a2",
+      name: "Alice Smith",
+      url: "https://example.com/authors/other",
+    };
+    for (const authors of [
+      [urlClaimant, fragmentedOtherUrl],
+      [fragmentedOtherUrl, urlClaimant],
+      [noUrlFragmentClaimant, fragmentedOtherUrl],
+      [fragmentedOtherUrl, noUrlFragmentClaimant],
+    ]) {
+      const res = parseHtml({
+        pageUrl: "https://example.com/stories/story-1",
+        html: ld({
+          "@context": "https://schema.org",
+          "@type": "NewsArticle",
+          url: "https://example.com/stories/story-1",
+          headline: "Joint",
+          author: authors,
+        }),
+      });
+      expect(res.authors).toEqual([]);
+    }
+
+    // Self-consistent fragmented @id + matching profile url does not self-conflict
+    const selfConsistent = parseHtml({
+      pageUrl: "https://example.com/stories/story-1",
+      html: ld({
+        "@context": "https://schema.org",
+        "@type": "NewsArticle",
+        url: "https://example.com/stories/story-1",
+        headline: "Joint",
+        author: [
+          {
+            "@type": "Person",
+            "@id": "https://example.com/authors/alice#a1",
+            name: "Alice Smith",
+            url: "https://example.com/authors/alice",
+          },
+          {
+            "@type": "Person",
+            "@id": "https://example.com/authors/bob#b1",
+            name: "Bob Jones",
+            url: "https://example.com/authors/bob",
+          },
+        ],
+      }),
+    });
+    expect(selfConsistent.authors.map((x) => x.name)).toEqual(["Alice Smith", "Bob Jones"]);
   });
 });
