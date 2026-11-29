@@ -991,17 +991,21 @@ function resolveAuthors(
       const id = candidateIdentity(member);
       const name = member.profile.name ? normalizeName(member.profile.name) : undefined;
       const claimedUrls = matches.claimedUrls(member);
+      let hasIndividualClaimedUrl = false;
       for (const url of claimedUrls) {
         if (url !== id && seenIds.has(url)) return true;
-        if (name && isIndividualProfileUrl(url, context)) {
-          const claimKey = `${url}\0${name}`;
-          if (seenProfileClaims.has(claimKey)) return true;
-          seenProfileClaims.add(claimKey);
+        if (isIndividualProfileUrl(url, context)) {
+          hasIndividualClaimedUrl = true;
+          if (name) {
+            const claimKey = `${url}\0${name}`;
+            if (seenProfileClaims.has(claimKey)) return true;
+            seenProfileClaims.add(claimKey);
+          }
         }
       }
       if (
         member.identityKind === "jsonld-id" &&
-        claimedUrls.size === 0 &&
+        !hasIndividualClaimedUrl &&
         id &&
         /^https?:\/\//i.test(id) &&
         id.includes("#")

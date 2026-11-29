@@ -1650,5 +1650,108 @@ describe("confirmed authors array", () => {
     expect(isIndividualProfileUrl("https://example.com/?author=42#bio", rootQueryContext)).toBe(true);
     expect(isIndividualProfileUrl("https://example.com/?p=123#alex-1", rootQueryContext)).toBe(false);
     expect(isIndividualProfileUrl("https://example.com/#alex-1", rootQueryContext)).toBe(false);
+
+    // Fragmentless non-profile URLs (pageUrl, homepage, /team) must not mask fragment-@id profile conflicts
+    const withPageUrlMask = parseHtml({
+      pageUrl: "https://example.com/?p=123",
+      html: ld({
+        "@type": "NewsArticle",
+        url: "https://example.com/?p=123",
+        author: [
+          {
+            "@type": "Person",
+            "@id": "https://example.com/?author=42#a1",
+            name: "Alex Smith",
+            url: "https://example.com/?p=123",
+            email: "a1@example.org",
+          },
+          {
+            "@type": "Person",
+            "@id": "https://example.com/?author=42#a2",
+            name: "Alex Smith",
+            url: "https://example.com/?p=123",
+            email: "a2@example.org",
+          },
+        ],
+      }),
+    });
+    expect(withPageUrlMask.authors).toEqual([]);
+
+    const withHomepageMask = parseHtml({
+      pageUrl: "https://example.com/news/story-1",
+      html: ld({
+        "@type": "NewsArticle",
+        url: "https://example.com/news/story-1",
+        author: [
+          {
+            "@type": "Person",
+            "@id": "https://example.com/authors/alex#a1",
+            name: "Alex Smith",
+            url: "https://example.com/",
+            email: "a1@example.org",
+          },
+          {
+            "@type": "Person",
+            "@id": "https://example.com/authors/alex#a2",
+            name: "Alex Smith",
+            url: "https://example.com/",
+            email: "a2@example.org",
+          },
+        ],
+      }),
+    });
+    expect(withHomepageMask.authors).toEqual([]);
+
+    const withTeamMask = parseHtml({
+      pageUrl: "https://example.com/news/story-1",
+      html: ld({
+        "@type": "NewsArticle",
+        url: "https://example.com/news/story-1",
+        author: [
+          {
+            "@type": "Person",
+            "@id": "https://example.com/authors/alex#a1",
+            name: "Alex Smith",
+            url: "https://example.com/team",
+            email: "a1@example.org",
+          },
+          {
+            "@type": "Person",
+            "@id": "https://example.com/authors/alex#a2",
+            name: "Alex Smith",
+            email: "a2@example.org",
+          },
+        ],
+      }),
+    });
+    expect(withTeamMask.authors).toEqual([]);
+
+    const collectiveIdWithCollectiveUrl = parseHtml({
+      pageUrl: "https://example.com/news/story-1",
+      html: ld({
+        "@type": "NewsArticle",
+        url: "https://example.com/news/story-1",
+        author: [
+          {
+            "@type": "Person",
+            "@id": "https://example.com/team#person-1",
+            name: "Alex Smith",
+            url: "https://example.com/team",
+            email: "a1@example.org",
+          },
+          {
+            "@type": "Person",
+            "@id": "https://example.com/team#person-2",
+            name: "Alex Smith",
+            url: "https://example.com/team",
+            email: "a2@example.org",
+          },
+        ],
+      }),
+    });
+    expect(collectiveIdWithCollectiveUrl.authors.map(({ email }) => email)).toEqual([
+      "a1@example.org",
+      "a2@example.org",
+    ]);
   });
 });
