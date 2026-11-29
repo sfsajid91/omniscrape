@@ -2579,5 +2579,71 @@ describe("confirmed authors array", () => {
       bio: "Personal profile",
     });
     expect(rootIdWithCollectiveUrl.review).toEqual([]);
+
+    // Paginated and query-suffixed article pages recognize the unpaginated/queryless NewsArticle url via isPageScopeUrl
+    for (const articlePageUrl of [
+      "https://example.com/articles/story/page/2",
+      "https://example.com/articles/story?sort=recent",
+    ]) {
+      const res = parseHtml({
+        pageUrl: articlePageUrl,
+        html: `<article><span class="byline">By Bob Writer</span></article>${ld({
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "NewsArticle",
+              url: "https://example.com/articles/story",
+              headline: "A real story",
+              author: { "@type": "Person", name: "Bob Writer", email: "bob@example.org" },
+            },
+            { "@type": "Person", "@id": "https://example.com/articles/story", name: "Alice Owner" },
+          ],
+        })}`,
+      });
+      expect(res.author).toMatchObject({ name: "Bob Writer", email: "bob@example.org" });
+    }
+
+    // Bare "#" @id stays distinct from fragmentless pageUrl @id across resolveId and candidateIdentity
+    const rootWithBareHashReviewer = parseHtml({
+      pageUrl: "https://alice.example/",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "Person", "@id": "https://alice.example/", name: "Alice Doe" },
+          {
+            "@type": "WebPage",
+            url: "https://alice.example/",
+            reviewedBy: { "@type": "Person", "@id": "#", name: "Carol Reviewer" },
+          },
+        ],
+      }),
+    });
+    expect(rootWithBareHashReviewer.author.name).toBe("Alice Doe");
+
+    const articleWithBareHashReviewer = parseHtml({
+      pageUrl: "https://example.com/articles/story",
+      html: ld({
+        "@context": "https://schema.org",
+        "@type": "NewsArticle",
+        url: "https://example.com/articles/story",
+        headline: "A real story",
+        author: { "@type": "Person", "@id": "https://example.com/articles/story", name: "Alice Writer" },
+        reviewedBy: { "@type": "Person", "@id": "#", name: "Carol Reviewer" },
+      }),
+    });
+    expect(articleWithBareHashReviewer.author.name).toBe("Alice Writer");
+
+    // Split root Person with explicit non-matching profile url matches single-object behavior and never overrides DOM byline
+    const splitNonMatchingProfileUrl = parseHtml({
+      pageUrl: "https://example.com/about",
+      html: `<article><span class="byline">By Bob Writer</span></article>${ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "Person", "@id": "https://example.com/about", name: "Alice Doe" },
+          { "@type": "Person", "@id": "https://example.com/about", url: "https://example.com/authors/alice" },
+        ],
+      })}`,
+    });
+    expect(splitNonMatchingProfileUrl.author.name).toBe("Bob Writer");
   });
 });

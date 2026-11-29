@@ -420,8 +420,14 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
       const urlMatchesPage = fragments.some(
         (fragment) => isRelatedPerson(fragment.value) && personUrlMatchesPage(fragment.value, context),
       );
+      const anyFragmentHasIndividualUrl = fragments.some((fragment) => {
+        if (!isRelatedPerson(fragment.value)) return false;
+        const url = httpUrl(fragment.value.url, context.baseUrl);
+        return !!url && isIndividualProfileUrl(url, context, true);
+      });
       const rootIdMatchesPage =
         !hasCurrentArticle &&
+        !anyFragmentHasIndividualUrl &&
         fragments.some(
           (fragment) =>
             isRelatedPerson(fragment.value) &&
@@ -442,7 +448,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           rootPaths.has(fragment.path) &&
           (!fragmentUrl ||
             isPageScopeUrl(fragmentUrl, context) ||
-            (!hasCurrentArticle && personIdMatchesPage(fragment.value, context)));
+            (!hasCurrentArticle && !anyFragmentHasIndividualUrl && personIdMatchesPage(fragment.value, context)));
         const pageBound =
           !isSubordinateUpdatePerson &&
           primaryPersonKeys.size === 0 &&
@@ -728,25 +734,12 @@ function isCurrentArticle(
   const { explicit, urls } = resolveArticleUrls(entity, path, context, resolveReferences);
   if (isAuthorProfileUrl(context.pageUrl)) {
     if (hasProfilePage || matchesPublisherOnProfile || !explicit) return false;
-    return urls.some((candidate) => pageMatches(candidate, context));
+    return urls.some((candidate) => isPageScopeUrl(candidate, context));
   }
   if (urls.some((candidate) => isAuthorProfileUrl(candidate))) return false;
-  if (urls.some((candidate) => pageMatches(candidate, context))) return true;
+  if (urls.some((candidate) => isPageScopeUrl(candidate, context))) return true;
   if (explicit) return false;
   return isRootArticle;
-}
-
-function pageMatches(candidate: string, context: PageContext): boolean {
-  const target = comparableHttpUrl(candidate);
-  if (!target) return false;
-  const urls = [
-    context.pageUrl,
-    ...context.links.filter((link) => link.rel.split(/\s+/).includes("canonical")).map((link) => link.href),
-  ];
-  return urls.some((value) => {
-    const normalized = httpUrl(value, context.baseUrl);
-    return !!normalized && comparableHttpUrl(normalized) === target;
-  });
 }
 
 function personUrlMatchesPage(entity: Entity, context: PageContext): boolean {
@@ -755,10 +748,6 @@ function personUrlMatchesPage(entity: Entity, context: PageContext): boolean {
 }
 
 function personIdMatchesPage(entity: Entity, context: PageContext): boolean {
-  const profileUrl = httpUrl(entity.url, context.baseUrl);
-  if (profileUrl && isIndividualProfileUrl(profileUrl, context, true)) {
-    return isPageScopeUrl(profileUrl, context);
-  }
   const idUrl = httpIdUrl(entity["@id"], context.baseUrl);
   return (
     !!idUrl && !hasUrlFragment(idUrl) && isPageScopeUrl(idUrl, context) && isIndividualProfileUrl(idUrl, context, true)

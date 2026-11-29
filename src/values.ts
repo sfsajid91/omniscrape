@@ -79,7 +79,13 @@ export function comparableHttpUrl(value: string, options?: { preserveFragment?: 
       triplet.toUpperCase(),
     );
     const search = url.search ? canonicalSearch(url.searchParams) : "";
-    const fragment = options?.preserveFragment && url.hash.length > 1 ? url.hash : "";
+    const fragment = options?.preserveFragment
+      ? url.hash.length > 1
+        ? url.hash
+        : url.href.includes("#")
+          ? "#"
+          : ""
+      : "";
     return `https://${host}${port}${path}${search}${fragment}`;
   } catch {
     return undefined;
