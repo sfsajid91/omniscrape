@@ -2022,8 +2022,31 @@ describe("confirmed authors array", () => {
         },
       })}</script>`,
     });
-    expect(teamNoMerge.author.name).toBe("Unknown Author");
-    expect(teamNoMerge.author.bio).toBeUndefined();
+    expect(teamNoMerge.author.email).toBeUndefined();
+    expect(teamNoMerge.review.map(({ reason, author }) => [reason, author.email])).toEqual([
+      ["different_identity", "alice@example.org"],
+    ]);
+
+    const teamProfilePageNoMerge = parseHtml({
+      pageUrl: "https://example.com/team",
+      html: `${ld({
+        "@context": "https://schema.org",
+        "@type": "ProfilePage",
+        mainEntity: {
+          "@type": "Person",
+          "@id": "#alice",
+          name: "Alice Doe",
+          url: "https://example.com/team",
+          email: "alice@example.org",
+        },
+      })}<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+        props: {
+          pageProps: { author: { name: "Alice Doe", url: "https://example.com/team", bio: "Merged via /team" } },
+        },
+      })}</script>`,
+    });
+    expect(teamProfilePageNoMerge.author.name).toBe("Unknown Author");
+    expect(teamProfilePageNoMerge.author.bio).toBeUndefined();
 
     // Query-routed root profile pages (/?author=42) do not treat bare homepage / as a profile URL
     const rootQuerySplit = parseHtml({
@@ -2113,7 +2136,10 @@ describe("confirmed authors array", () => {
         props: { pageProps: { author: { name: "Alice Doe", url: "https://example.com/team/page/2", bio: "Merged" } } },
       })}</script>`,
     });
-    expect(teamPage2NoMerge.author.name).toBe("Unknown Author");
+    expect(teamPage2NoMerge.author.email).toBeUndefined();
+    expect(teamPage2NoMerge.review.map(({ reason, author }) => [reason, author.email])).toEqual([
+      ["different_identity", "alice@example.org"],
+    ]);
 
     const teamPage2Coauthors = parseHtml({
       pageUrl: "https://example.com/news/story-1",
@@ -2442,5 +2468,116 @@ describe("confirmed authors array", () => {
       });
       expect(rootIdRes.review).toEqual([]);
     }
+
+    // Bare @id="#" and @id=pageUrl on non-author roles (reviewedBy), authorless articles, or /team never override bylines
+    for (const id of ["#", "https://example.com/news/story-1"]) {
+      const reviewerWithByline = parseHtml({
+        pageUrl: "https://example.com/news/story-1",
+        html: `<article><span class="byline">Bob Writer</span></article>${ld({
+          "@context": "https://schema.org",
+          "@type": "NewsArticle",
+          url: "https://example.com/news/story-1",
+          headline: "Story",
+          reviewedBy: { "@type": "Person", "@id": id, name: "Alice Reviewer", email: "alice@example.org" },
+        })}`,
+      });
+      expect(reviewerWithByline.author.name).toBe("Bob Writer");
+
+      const reviewerAlone = parseHtml({
+        pageUrl: "https://example.com/news/story-1",
+        html: ld({
+          "@context": "https://schema.org",
+          "@type": "NewsArticle",
+          url: "https://example.com/news/story-1",
+          headline: "Story",
+          reviewedBy: { "@type": "Person", "@id": id, name: "Alice Reviewer", email: "alice@example.org" },
+        }),
+      });
+      expect(reviewerAlone.author.name).toBe("Unknown Author");
+    }
+
+    const authorlessArticleWithRootPerson = parseHtml({
+      pageUrl: "https://example.com/news/story-1",
+      html: `${ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "NewsArticle", url: "https://example.com/news/story-1", headline: "Story" },
+          {
+            "@type": "Person",
+            "@id": "https://example.com/news/story-1",
+            name: "Alice Doe",
+            email: "alice@example.org",
+          },
+        ],
+      })}${nextPayload({
+        article: { author: { name: "Bob Writer", url: "https://example.com/authors/bob" } },
+      })}`,
+    });
+    expect(authorlessArticleWithRootPerson.author.name).toBe("Bob Writer");
+
+    const collectiveTeamByline = parseHtml({
+      pageUrl: "https://example.com/team",
+      html: `<article><span class="byline">Bob Writer</span></article>${ld({
+        "@context": "https://schema.org",
+        "@type": "Person",
+        "@id": "https://example.com/team",
+        name: "Alice Team",
+      })}`,
+    });
+    expect(collectiveTeamByline.author.name).toBe("Bob Writer");
+
+    // Paginated and query-suffixed standalone root Person pages reconcile across sources by @id or url
+    for (const [paginatedPageUrl, profileUrl] of [
+      ["https://alice.example/page/2", "https://alice.example/"],
+      ["https://example.com/about-alice/page/2", "https://example.com/about-alice"],
+      ["https://example.com/about-alice?sort=recent", "https://example.com/about-alice"],
+      ["https://example.com/page/2?author=1", "https://example.com/?author=1"],
+    ] as const) {
+      const byId = parseHtml({
+        pageUrl: paginatedPageUrl,
+        html: `${ld({
+          "@context": "https://schema.org",
+          "@type": "Person",
+          "@id": profileUrl,
+          name: "Alice Doe",
+          email: "alice@example.org",
+        })}${nextPayload({ author: { name: "Alice Doe", url: profileUrl, bio: "Personal profile" } })}`,
+      });
+      expect(byId.author).toMatchObject({ name: "Alice Doe", email: "alice@example.org", bio: "Personal profile" });
+      expect(byId.review).toEqual([]);
+
+      const byUrl = parseHtml({
+        pageUrl: paginatedPageUrl,
+        html: `${ld({
+          "@context": "https://schema.org",
+          "@type": "Person",
+          "@id": "#alice",
+          url: profileUrl,
+          name: "Alice Doe",
+          email: "alice@example.org",
+        })}${nextPayload({ author: { name: "Alice Doe", url: profileUrl, bio: "Personal profile" } })}`,
+      });
+      expect(byUrl.author).toMatchObject({ name: "Alice Doe", email: "alice@example.org", bio: "Personal profile" });
+      expect(byUrl.review).toEqual([]);
+    }
+
+    // Standalone root Person with matching fragmentless @id and rejected collective url (/team) falls back to @id
+    const rootIdWithCollectiveUrl = parseHtml({
+      pageUrl: "https://alice.example/",
+      html: `${ld({
+        "@context": "https://schema.org",
+        "@type": "Person",
+        "@id": "https://alice.example/",
+        url: "https://alice.example/team",
+        name: "Alice Doe",
+        email: "alice@example.org",
+      })}${nextPayload({ author: { name: "Alice Doe", url: "https://alice.example/", bio: "Personal profile" } })}`,
+    });
+    expect(rootIdWithCollectiveUrl.author).toMatchObject({
+      name: "Alice Doe",
+      email: "alice@example.org",
+      bio: "Personal profile",
+    });
+    expect(rootIdWithCollectiveUrl.review).toEqual([]);
   });
 });

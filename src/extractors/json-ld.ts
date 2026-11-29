@@ -1,4 +1,4 @@
-import { isIndividualProfileUrl, type PageContext } from "../core/context";
+import { isIndividualProfileUrl, isPageScopeUrl, type PageContext } from "../core/context";
 import type { ArticleCandidate, AuthorCandidate, ExtractedData, ValueEvidence } from "../core/evidence";
 import { emptyExtraction } from "../core/evidence";
 import type { AuthorProfile } from "../types";
@@ -309,6 +309,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
   };
   const publisherMatchingArticlePaths = new Set<string>();
   const subordinateUpdatePersonKeys = new Set<string>();
+  let hasCurrentArticle = false;
   for (const entry of entities) {
     const entity = entry.value;
     const types = schemaTypes(entity["@type"]);
@@ -369,6 +370,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         resolveReferences,
       )
     ) {
+      hasCurrentArticle = true;
       const articleId = text(entity["@id"]);
       const groupIdentity = articleId
         ? (resolveId(articleId, context, scriptPathOf(entry.path)) ?? articleId)
@@ -415,20 +417,32 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         expandedPersonIds.add(id);
       }
       const fragments = id ? resolveReferences(id) : [entry];
-      const anyFragmentMatchesPage = fragments.some(
-        (fragment) => isRelatedPerson(fragment.value) && personMatchesPage(fragment.value, context),
+      const urlMatchesPage = fragments.some(
+        (fragment) => isRelatedPerson(fragment.value) && personUrlMatchesPage(fragment.value, context),
       );
+      const rootIdMatchesPage =
+        !hasCurrentArticle &&
+        fragments.some(
+          (fragment) =>
+            isRelatedPerson(fragment.value) &&
+            rootPaths.has(fragment.path) &&
+            personIdMatchesPage(fragment.value, context),
+        );
+      const anyFragmentMatchesPage = urlMatchesPage || rootIdMatchesPage;
       for (const fragment of fragments) {
         if (!isRelatedPerson(fragment.value) || emitted.has(fragment.path)) continue;
         const key = entityKey(fragment.value, fragment.path, context);
         const isSubordinateUpdatePerson =
           subordinateLiveBlogPaths.has(fragment.path) ||
           (subordinateUpdatePersonKeys.has(key) && !primaryPersonKeys.has(key));
+        const fragmentUrl = httpUrl(fragment.value.url, context.baseUrl);
         const rootProfile =
           !isSubordinateUpdatePerson &&
           personIdentityKeys.size === 1 &&
           rootPaths.has(fragment.path) &&
-          (!fragment.value.url || personMatchesPage(fragment.value, context));
+          (!fragmentUrl ||
+            isPageScopeUrl(fragmentUrl, context) ||
+            (!hasCurrentArticle && personIdMatchesPage(fragment.value, context)));
         const pageBound =
           !isSubordinateUpdatePerson &&
           primaryPersonKeys.size === 0 &&
@@ -735,11 +749,20 @@ function pageMatches(candidate: string, context: PageContext): boolean {
   });
 }
 
-function personMatchesPage(entity: Entity, context: PageContext): boolean {
+function personUrlMatchesPage(entity: Entity, context: PageContext): boolean {
   const profileUrl = httpUrl(entity.url, context.baseUrl);
-  if (profileUrl) return pageMatches(profileUrl, context);
+  return !!profileUrl && isPageScopeUrl(profileUrl, context) && isIndividualProfileUrl(profileUrl, context, true);
+}
+
+function personIdMatchesPage(entity: Entity, context: PageContext): boolean {
+  const profileUrl = httpUrl(entity.url, context.baseUrl);
+  if (profileUrl && isIndividualProfileUrl(profileUrl, context, true)) {
+    return isPageScopeUrl(profileUrl, context);
+  }
   const idUrl = httpIdUrl(entity["@id"], context.baseUrl);
-  return !!idUrl && !hasUrlFragment(idUrl) && pageMatches(idUrl, context);
+  return (
+    !!idUrl && !hasUrlFragment(idUrl) && isPageScopeUrl(idUrl, context) && isIndividualProfileUrl(idUrl, context, true)
+  );
 }
 
 function httpIdUrl(value: unknown, baseUrl: string): string | undefined {
@@ -767,11 +790,7 @@ function entityKey(entity: Entity, path: string, context: PageContext): string {
 }
 
 function hasUrlFragment(url: string): boolean {
-  try {
-    return new URL(url).hash.length > 1;
-  } catch {
-    return false;
-  }
+  return url.includes("#");
 }
 
 function isProfileCandidateUrl(url: string, context: PageContext, allowPageUrl = false): boolean {

@@ -220,6 +220,11 @@ function getPageScope(context: PageContext): PageScope {
   return scope;
 }
 
+export function isPageScopeUrl(url: string, context: PageContext): boolean {
+  const comparable = comparableHttpUrl(url);
+  return !!comparable && getPageScope(context).pageUrls.has(comparable);
+}
+
 export function isIndividualProfileUrl(url: string, context: PageContext, allowPageUrl = false): boolean {
   const comparable = comparableHttpUrl(url);
   if (!comparable) return false;
