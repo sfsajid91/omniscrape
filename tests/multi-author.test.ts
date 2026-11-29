@@ -5190,5 +5190,53 @@ describe("confirmed authors array", () => {
       });
       expect(res.author.name).toBe("Unknown Author");
     }
+
+    // Author profile with URL-less sole root Person + ItemList of articles referencing that Person still resolves
+    const authorProfileWithItemListArticles = parseHtml({
+      pageUrl: "https://example.com/authors/alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "Person", "@id": "https://example.com/authors/alice#person", name: "Alice Writer" },
+          {
+            "@type": "ItemList",
+            itemListElement: [
+              {
+                "@type": "ListItem",
+                position: 1,
+                item: {
+                  "@type": "NewsArticle",
+                  headline: "Story 1",
+                  url: "https://example.com/news/story-1",
+                  author: { "@id": "https://example.com/authors/alice#person" },
+                },
+              },
+            ],
+          },
+        ],
+      }),
+    });
+    expect(authorProfileWithItemListArticles.author.name).toBe("Alice Writer");
+    expect(authorProfileWithItemListArticles.review).toEqual([]);
+
+    // Split ListItem with current-page url still isolates its listed article
+    const splitListItemWithPageUrl = parseHtml({
+      pageUrl: "https://example.com/section/news",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "ItemList", itemListElement: [{ "@id": "#li-1" }] },
+          { "@type": "ListItem", "@id": "#li-1" },
+          { "@id": "#li-1", url: "https://example.com/section/news", item: { "@id": "#art-1" } },
+          {
+            "@type": "NewsArticle",
+            "@id": "#art-1",
+            headline: "Listed Story",
+            author: { "@type": "Person", name: "Bob Listed" },
+          },
+        ],
+      }),
+    });
+    expect(splitListItemWithPageUrl.author.name).toBe("Unknown Author");
   });
 });

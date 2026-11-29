@@ -355,6 +355,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
   const breadcrumbItemListPrefixes: string[] = [];
   const itemListExactPaths = new Set<string>();
   const itemListPrefixes: string[] = [];
+  const listedItemPersonKeys = new Set<string>();
   const markItemListSubtree = (path: string) => {
     if (itemListExactPaths.has(path)) return;
     itemListExactPaths.add(path);
@@ -397,11 +398,12 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
       ) {
         return;
       }
-      const targetTypes = schemaTypes(target.value["@type"]);
-      if (!targetTypes.has("ListItem") && !isRelatedPerson(target)) {
-        const rawTId = text(target.value["@id"]);
-        const resolvedTId = rawTId ? resolveId(rawTId, context, scriptPathOf(target.path)) : undefined;
-        if (groupMatchesCurrentPageUrl(target, resolvedTId)) return;
+      const rawTId = text(target.value["@id"]);
+      const resolvedTId = rawTId ? resolveId(rawTId, context, scriptPathOf(target.path)) : undefined;
+      const targetGroup = resolvedTId ? (references.get(resolvedTId) ?? [target]) : [target];
+      const isListItemGroup = targetGroup.some((frag) => schemaTypes(frag.value["@type"]).has("ListItem"));
+      if (!isListItemGroup && !isRelatedPerson(target) && groupMatchesCurrentPageUrl(target, resolvedTId)) {
+        return;
       }
       seenListedPaths.add(target.path);
       listedQueue.push(target);
@@ -414,6 +416,9 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
     while (listedQueue.length && listedVisits++ < 1000) {
       const target = listedQueue.shift()!;
       markItemListSubtree(target.path);
+      if (isRelatedPerson(target)) {
+        listedItemPersonKeys.add(entityKey(target.value, target.path, context));
+      }
       if (target.value.item !== undefined) {
         for (const linkedItem of getLinked(target.value.item, `${target.path}.item`)) {
           enqueueListedTarget(linkedItem);
@@ -422,11 +427,6 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
       if (target.value.mainEntity !== undefined) {
         for (const main of getLinked(target.value.mainEntity, `${target.path}.mainEntity`)) {
           enqueueListedTarget(main);
-        }
-      }
-      if (target.value.author !== undefined) {
-        for (const linkedAuthor of getLinked(target.value.author, `${target.path}.author`)) {
-          if (isRelatedPerson(linkedAuthor)) enqueueListedTarget(linkedAuthor);
         }
       }
     }
@@ -965,7 +965,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           !webPageMainEntityKeys.has(key) &&
           !isAuthorProfileUrl(context.pageUrl);
         const isListedPerson =
-          isListedGroup(entry, id) &&
+          listedItemPersonKeys.has(key) &&
           !primaryPersonKeys.has(key) &&
           !webPageMainEntityKeys.has(key) &&
           !(anyFragmentMatchesPage && isAuthorProfileUrl(context.pageUrl));
