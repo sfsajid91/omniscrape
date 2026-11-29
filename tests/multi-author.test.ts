@@ -5034,5 +5034,72 @@ describe("confirmed authors array", () => {
       }),
     });
     expect(listedProfilePageMainEntity.author.name).toBe("Unknown Author");
+
+    // ItemList-referenced ProfilePage, WebPage, or direct Person @id does not leak via rootProfile on non-directory pages
+    for (const [itemRef, extraNodes] of [
+      ["#listed-pp", [{ "@type": "ProfilePage", "@id": "#listed-pp", mainEntity: { "@id": "#bob" } }]],
+      ["#listed-wp", [{ "@type": "WebPage", "@id": "#listed-wp", mainEntity: { "@id": "#bob" } }]],
+      ["#listed-wp-str", [{ "@type": "WebPage", "@id": "#listed-wp-str", mainEntity: "#bob" }]],
+      ["#bob", []],
+    ] as const) {
+      const res = parseHtml({
+        pageUrl: "https://example.com/section/news",
+        html: ld({
+          "@context": "https://schema.org",
+          "@graph": [
+            { "@type": "ItemList", itemListElement: [{ "@type": "ListItem", position: 1, item: { "@id": itemRef } }] },
+            ...extraNodes,
+            { "@type": "Person", "@id": "#bob", name: "Bob Listed" },
+          ],
+        }),
+      });
+      expect(res.author.name).toBe("Unknown Author");
+    }
+
+    // Current-page ProfilePage or WebPage with explicit matching url still resolves even when also referenced from an ItemList
+    for (const pageType of ["ProfilePage", "WebPage"] as const) {
+      const res = parseHtml({
+        pageUrl: "https://example.com/authors/alice",
+        html: ld({
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": pageType,
+              "@id": "#alice-pp",
+              url: "https://example.com/authors/alice",
+              mainEntity: { "@type": "Person", name: "Alice Current" },
+            },
+            {
+              "@type": "ItemList",
+              itemListElement: [{ "@type": "ListItem", position: 1, item: { "@id": "#alice-pp" } }],
+            },
+          ],
+        }),
+      });
+      expect(res.author.name).toBe("Alice Current");
+    }
+
+    // ItemList -> WebPage -> string mainEntity "#listed-art" does not promote the listed article's author
+    const listedWebPageStringMainEntityArticle = parseHtml({
+      pageUrl: "https://example.com/section/news",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "ItemList",
+            itemListElement: [
+              { "@type": "ListItem", position: 1, item: { "@type": "WebPage", mainEntity: "#listed-art" } },
+            ],
+          },
+          {
+            "@type": "NewsArticle",
+            "@id": "#listed-art",
+            headline: "Listed Story",
+            author: { "@type": "Person", name: "Bob Listed", url: "https://example.com/authors/bob" },
+          },
+        ],
+      }),
+    });
+    expect(listedWebPageStringMainEntityArticle.author.name).toBe("Unknown Author");
   });
 });

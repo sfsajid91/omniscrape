@@ -373,14 +373,22 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
       breadcrumbItemListPrefixes.push(`${listPath}.`, `${listPath}[`);
       continue;
     }
+    const markListedTarget = (target: IndexedEntity) => {
+      if (target.path === container.path || subordinateLiveBlogPaths.has(target.path)) return;
+      markItemListSubtree(target.path);
+      if (target.value.mainEntity !== undefined) {
+        for (const main of getLinked(target.value.mainEntity, `${target.path}.mainEntity`)) {
+          if (main.path === container.path || subordinateLiveBlogPaths.has(main.path)) continue;
+          markItemListSubtree(main.path);
+        }
+      }
+    };
     markItemListSubtree(listPath);
     for (const element of getLinked(container.value.itemListElement, listPath)) {
-      if (element.path === container.path || subordinateLiveBlogPaths.has(element.path)) continue;
-      markItemListSubtree(element.path);
+      markListedTarget(element);
       if (element.value.item !== undefined) {
         for (const linkedItem of getLinked(element.value.item, `${element.path}.item`)) {
-          if (linkedItem.path === container.path || subordinateLiveBlogPaths.has(linkedItem.path)) continue;
-          markItemListSubtree(linkedItem.path);
+          markListedTarget(linkedItem);
         }
       }
     }
@@ -402,11 +410,21 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
     const rawFrags = resolvedId ? (references.get(resolvedId) ?? [entry]) : [entry];
     return rawFrags.some(isInNonBreadcrumbItemList);
   };
+  const isListedWithoutCurrentUrl = (entry: IndexedEntity, resolvedId?: string): boolean => {
+    const rawFrags = resolvedId ? (references.get(resolvedId) ?? [entry]) : [entry];
+    if (!rawFrags.some(isInNonBreadcrumbItemList)) return false;
+    const explicitUrls: string[] = [];
+    for (const frag of rawFrags) {
+      const fragUrl = httpUrl(frag.value.url, context.baseUrl);
+      if (fragUrl) explicitUrls.push(fragUrl);
+    }
+    return !(explicitUrls.length > 0 && explicitUrls.every((url) => isPageScopeUrl(url, context)));
+  };
   const hasProfilePage = entities.some((item) => {
     if (subordinateLiveBlogPaths.has(item.path) || !schemaTypes(item.value["@type"]).has("ProfilePage")) return false;
     const rawId = text(item.value["@id"]);
     const resolvedId = rawId ? resolveId(rawId, context, scriptPathOf(item.path)) : undefined;
-    return !isListedGroup(item, resolvedId);
+    return !isListedWithoutCurrentUrl(item, resolvedId);
   });
   const rootArticleKeys = new Set<string>();
   for (const item of entities) {
@@ -702,7 +720,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
       if (!resolvedWebPageId || !seenWebPageIds.has(resolvedWebPageId)) {
         const rawWebPageFragments = resolvedWebPageId ? (references.get(resolvedWebPageId) ?? [entry]) : [entry];
         const hasRootWebPageFragment =
-          !rawWebPageFragments.some(isInNonBreadcrumbItemList) &&
+          !isListedWithoutCurrentUrl(entry, resolvedWebPageId) &&
           rawWebPageFragments.some(
             (fragment) => rootPaths.has(fragment.path) && !subordinateLiveBlogPaths.has(fragment.path),
           );
@@ -753,7 +771,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
     if (
       types.has("ProfilePage") &&
       !subordinateLiveBlogPaths.has(entry.path) &&
-      !isListedGroup(entry, resolvedEntryId)
+      !isListedWithoutCurrentUrl(entry, resolvedEntryId)
     ) {
       const resolvedProfilePageId = resolvedEntryId;
       if (!resolvedProfilePageId || !seenProfilePageIds.has(resolvedProfilePageId)) {
@@ -910,12 +928,18 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           !primaryPersonKeys.has(key) &&
           !webPageMainEntityKeys.has(key) &&
           !isAuthorProfileUrl(context.pageUrl);
+        const isListedPerson =
+          isListedGroup(entry, id) &&
+          !primaryPersonKeys.has(key) &&
+          !webPageMainEntityKeys.has(key) &&
+          !(anyFragmentMatchesPage && isAuthorProfileUrl(context.pageUrl));
         const fragmentUrl = httpUrl(fragment.value.url, context.baseUrl);
         const rootProfile =
           !isSubordinateUpdatePerson &&
           !isPublisherMatchingPerson &&
           !isNonAuthorRolePerson &&
           !isNonCurrentArticleAuthor &&
+          !isListedPerson &&
           !hasCurrentArticle &&
           personIdentityKeys.size === 1 &&
           profileRootPaths.has(fragment.path) &&
@@ -927,6 +951,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           !isPublisherMatchingPerson &&
           !isNonAuthorRolePerson &&
           !isNonCurrentArticleAuthor &&
+          !isListedPerson &&
           primaryPersonKeys.size === 0 &&
           anyFragmentMatchesPage;
         const primary = primaryPersonKeys.has(key) || rootProfile || pageBound;
@@ -955,7 +980,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         ? resolveId(rawProfilePageId, context, scriptPathOf(entry.path))
         : undefined;
       if (
-        !isListedGroup(entry, resolvedProfilePageId) &&
+        !isListedWithoutCurrentUrl(entry, resolvedProfilePageId) &&
         (!resolvedProfilePageId || !emittedProfilePageIds.has(resolvedProfilePageId))
       ) {
         if (resolvedProfilePageId) emittedProfilePageIds.add(resolvedProfilePageId);
