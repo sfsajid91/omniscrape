@@ -536,5 +536,150 @@ describe("confirmed authors array", () => {
     });
     expect(fragmentAuthorProfile.author.name).toBe("Unknown Author");
     expect(fragmentAuthorProfile.authors).toEqual([]);
+
+    const namedMultiUrlGraph = parseHtml({
+      pageUrl,
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            url: pageUrl,
+            author: [
+              { "@id": "#alice" },
+              { "@type": "Person", name: "Alice Reporter", url: "/authors/alice", jobTitle: "Senior Reporter" },
+            ],
+          },
+          {
+            "@type": "Person",
+            "@id": "#alice",
+            name: "Alice Reporter",
+            url: "/authors/alice",
+            email: "one@example.org",
+          },
+          { "@type": "Person", "@id": "#alice", url: "/authors/alice-2" },
+        ],
+      }),
+    });
+    expect(namedMultiUrlGraph.author.name).toBe("Unknown Author");
+    expect(namedMultiUrlGraph.authors).toEqual([]);
+
+    const splitContestsOther = parseHtml({
+      pageUrl,
+      html:
+        ld({
+          "@context": "https://schema.org",
+          "@graph": [
+            { "@type": "NewsArticle", url: pageUrl, author: { "@id": "#other" } },
+            {
+              "@type": "Person",
+              "@id": "#other",
+              name: "Other Alice",
+              url: "/authors/alice-2",
+              email: "other@example.org",
+            },
+            { "@type": "Person", "@id": "#alice", name: "Alice Reporter", email: "one@example.org" },
+            { "@type": "Person", "@id": "#alice", url: "/authors/alice" },
+            { "@type": "Person", "@id": "#alice", url: "/authors/alice-2" },
+          ],
+        }) + cms({ authors: [{ id: 99, name: "Other Alice", url: "/authors/alice-2", bio: "Hydration bio" }] }),
+    });
+    expect(splitContestsOther.author.name).toBe("Unknown Author");
+    expect(splitContestsOther.authors).toEqual([]);
+
+    const nonAllowlistedTwoIds = parseHtml({
+      pageUrl,
+      html: ld({
+        "@type": "NewsArticle",
+        url: pageUrl,
+        author: [
+          {
+            "@type": "Person",
+            "@id": "#alice-1",
+            name: "Alice Reporter",
+            url: "/journalists/alice",
+            email: "one@example.org",
+          },
+          {
+            "@type": "Person",
+            "@id": "#alice-2",
+            name: "Alice Reporter",
+            url: "/journalists/alice",
+            email: "two@example.org",
+          },
+        ],
+      }),
+    });
+    expect(nonAllowlistedTwoIds.authors).toEqual([]);
+
+    const nonAllowlistedTwoCms = parseHtml({
+      pageUrl,
+      html: cms({
+        authors: [
+          { id: 42, name: "Alice Reporter", bio: "Bio 1" },
+          { id: 99, name: "Alice Reporter", jobTitle: "Reporter" },
+        ],
+        comments: [
+          { author: { id: 42, name: "Alice Reporter", url: "/journalists/alice" } },
+          { author: { id: 99, name: "Alice Reporter", url: "/journalists/alice" } },
+        ],
+      }),
+    });
+    expect(nonAllowlistedTwoCms.authors).toEqual([]);
+
+    const nonAllowlistedFragment = parseHtml({
+      pageUrl,
+      html: ld({
+        "@type": "NewsArticle",
+        url: pageUrl,
+        author: [
+          {
+            "@type": "Person",
+            "@id": "#alice",
+            name: "Alice Reporter",
+            url: "/journalists/alice",
+            email: "one@example.org",
+          },
+          { "@type": "Person", name: "Alice Reporter", url: "/journalists/alice#bio", jobTitle: "Senior Reporter" },
+        ],
+      }),
+    });
+    expect(nonAllowlistedFragment.authors).toEqual([]);
+
+    const contestedSlugCoAuthors = parseHtml({
+      pageUrl,
+      html: cms({
+        authors: [
+          { id: 42, slug: "alex", name: "Alex Smith", bio: "CMS Bio" },
+          { name: "Alex Smith", url: "/authors/alex", jobTitle: "Senior Reporter" },
+        ],
+        comments: [{ author: { id: 99, slug: "alex", name: "Commenter Alex" } }],
+      }),
+    });
+    expect(contestedSlugCoAuthors.author.name).toBe("Unknown Author");
+    expect(contestedSlugCoAuthors.authors).toEqual([]);
+
+    const crossScriptVariantId = parseHtml({
+      pageUrl,
+      html:
+        ld({
+          "@context": "https://schema.org",
+          "@type": "NewsArticle",
+          url: pageUrl,
+          author: [
+            { "@type": "Person", "@id": "#alice", name: "Alice Reporter", email: "one@example.org" },
+            { "@type": "Person", name: "Alice Reporter", url: "/authors/alice", jobTitle: "Senior Reporter" },
+          ],
+        }) +
+        ld({
+          "@context": "https://schema.org",
+          "@graph": [
+            { "@type": "Person", "@id": "https://publisher.example/story#alice", url: "/authors/alice" },
+            { "@type": "Person", "@id": "https://publisher.example/story#alice", url: "/authors/alice-2" },
+          ],
+        }),
+    });
+    expect(crossScriptVariantId.author.name).toBe("Unknown Author");
+    expect(crossScriptVariantId.authors).toEqual([]);
   });
 });

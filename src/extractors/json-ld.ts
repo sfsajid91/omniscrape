@@ -592,7 +592,8 @@ function resolveId(id: string, context: PageContext): string | undefined {
   const trimmed = id.trim();
   if (!trimmed || /\s/.test(trimmed)) return undefined;
   if (/^(?:urn:|tag:|did:|doi:|_:)/i.test(trimmed)) return trimmed;
-  return httpUrl(trimmed, context.baseUrl);
+  const resolved = httpUrl(trimmed, context.baseUrl);
+  return resolved ? (comparableHttpUrl(resolved, { preserveFragment: true }) ?? resolved) : undefined;
 }
 
 function entityKey(entity: Entity, path: string, context: PageContext): string {
@@ -673,10 +674,15 @@ function personCandidate(
   const fallbackUrl = sharedUrls.length === 1 ? sharedUrls[0] : undefined;
   const preferredUrl = explicitUrl ?? fallbackUrl;
   const hasUrlFragment = !!preferredUrl && new URL(preferredUrl).hash.length > 1;
+  const hasIndividualFragmentProfile =
+    hasUrlFragment &&
+    !!preferredUrl &&
+    (isAuthorProfileUrl(preferredUrl) ||
+      (comparableHttpUrl(preferredUrl) !== comparableHttpUrl(context.pageUrl) &&
+        new URL(preferredUrl).pathname.split("/").filter(Boolean).length >= 2));
   const identity = idUrl ?? preferredUrl;
   const identityKind = idUrl || hasUrlFragment ? "jsonld-id" : undefined;
-  const profileIdentity =
-    preferredUrl && (!hasUrlFragment || isAuthorProfileUrl(preferredUrl)) ? preferredUrl : undefined;
+  const profileIdentity = preferredUrl && (!hasUrlFragment || hasIndividualFragmentProfile) ? preferredUrl : undefined;
   const claimedProfileIdentities = sharedUrls.length > 1 ? sharedUrls : undefined;
   return {
     profile,

@@ -161,6 +161,7 @@ function slugOf(candidate: AuthorCandidate): string | undefined {
 type IdentityMatcher = ((a: AuthorCandidate, b: AuthorCandidate) => boolean) & {
   cmsId: (candidate: AuthorCandidate) => string | undefined;
   claimedUrls: (candidate: AuthorCandidate) => Set<string>;
+  contestedComponent: (candidate: AuthorCandidate) => number | undefined;
 };
 
 // Build alias components once. A contested component keeps only exact identities:
@@ -249,9 +250,17 @@ function identityIndex(candidates: AuthorCandidate[], pageUrl: string): Identity
     }
     const graph = candidate.identityKind === "jsonld-id";
     const profile = graph ? graphProfileUrl(candidate, id) : id && /^https?:\/\//i.test(id) ? id : undefined;
-    if (graph && id && profile) {
-      addClaim(profileGraphs, profile, id);
-      addClaim(graphProfiles, id, profile);
+    if (graph && id) {
+      const explicitClaims = explicitGraphProfiles.get(id);
+      if (explicitClaims?.size) {
+        for (const claimed of explicitClaims) {
+          addClaim(profileGraphs, claimed, id);
+          addClaim(graphProfiles, id, claimed);
+        }
+      } else if (profile) {
+        addClaim(profileGraphs, profile, id);
+        addClaim(graphProfiles, id, profile);
+      }
     }
     if (profile) {
       let group = profiles.get(profile);
@@ -339,11 +348,18 @@ function identityIndex(candidates: AuthorCandidate[], pageUrl: string): Identity
     else if (id && !cmsKey(candidate)) component.cms.add(id);
     const cms = cmsKey(candidate);
     if (cms) component.cms.add(canonicalCms(cms));
-    const profile =
-      candidate.identityKind === "jsonld-id"
-        ? graphProfileUrl(candidate, id)
-        : candidate.profileIdentity && comparableHttpUrl(candidate.profileIdentity);
-    if (profile) component.urls.add(profile);
+    if (candidate.identityKind === "jsonld-id") {
+      const explicitClaims = id ? explicitGraphProfiles.get(id) : undefined;
+      if (explicitClaims?.size) {
+        for (const claimed of explicitClaims) component.urls.add(claimed);
+      } else {
+        const profile = graphProfileUrl(candidate, id);
+        if (profile) component.urls.add(profile);
+      }
+    } else {
+      const profile = candidate.profileIdentity && comparableHttpUrl(candidate.profileIdentity);
+      if (profile) component.urls.add(profile);
+    }
   });
   const urlHasCleanCms = (url: string): boolean => (profileCms.get(url)?.size ?? 0) <= 1;
   const exactProfileUrl = (candidate: AuthorCandidate, id: string): string | undefined => {
@@ -453,6 +469,10 @@ function identityIndex(candidates: AuthorCandidate[], pageUrl: string): Identity
         }
       }
       return urls;
+    },
+    contestedComponent: (candidate: AuthorCandidate): number | undefined => {
+      const key = componentKey(candidate);
+      return key !== undefined && contestedComponents.has(key) ? key : undefined;
     },
   });
 }
@@ -954,13 +974,32 @@ function resolveAuthors(
         seenCms.add(cms);
       }
     }
+    const pageComparable = comparableHttpUrl(context.pageUrl);
+    const isIndividualUrl = (url: string): boolean => {
+      if (isAuthorProfileUrl(url)) return true;
+      if (pageComparable && url === pageComparable) return false;
+      try {
+        return new URL(url).pathname.split("/").filter(Boolean).length >= 2;
+      } catch {
+        return false;
+      }
+    };
     const seenProfileClaims = new Set<string>();
+    const seenContestedComponents = new Set<string>();
     for (const member of members) {
       const id = candidateIdentity(member);
       const name = member.profile.name ? normalizeName(member.profile.name) : undefined;
+      if (name) {
+        const contested = matches.contestedComponent(member);
+        if (contested !== undefined) {
+          const contestedKey = `${contested}\0${name}`;
+          if (seenContestedComponents.has(contestedKey)) return true;
+          seenContestedComponents.add(contestedKey);
+        }
+      }
       for (const url of matches.claimedUrls(member)) {
         if (url !== id && seenIds.has(url)) return true;
-        if (name && isAuthorProfileUrl(url)) {
+        if (name && isIndividualUrl(url)) {
           const claimKey = `${url}\0${name}`;
           if (seenProfileClaims.has(claimKey)) return true;
           seenProfileClaims.add(claimKey);
