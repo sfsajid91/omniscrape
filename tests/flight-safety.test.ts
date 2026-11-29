@@ -191,4 +191,60 @@ const template = \`self.__next_f.push([1,"2:{\\"name\\":\\"Template Fake\\"}"])\
     expect(result.author.bio).toBeUndefined();
     expect(result.issues.some(({ message }) => message.includes("Truncated Flight"))).toBe(true);
   });
+
+  test("ignores cyclic __proto__ references without throwing", () => {
+    const cyclicOnly = parseHtml({
+      html: '<script>self.__next_f.push([1,"0:{\\"__proto__\\":\\"$0\\"}\\n"])</script>',
+      pageUrl: page,
+    });
+    expect(cyclicOnly.author.name).toBe("Unknown Author");
+
+    const withAuthor = parseHtml({
+      html: `<script>self.__next_f.push([1,${JSON.stringify('0:{"__proto__":"$0","author":"$1"}\n1:{"name":"Jane Reporter"}')}])</script>`,
+      pageUrl: page,
+    });
+    expect(withAuthor.author.name).toBe("Jane Reporter");
+  });
+
+  test("prevents Flight __proto__ prototype property injection onto resolved objects", () => {
+    const recordLevel = parseHtml({
+      html: `<script>self.__next_f.push([1,${JSON.stringify(
+        '0:{"author":"$2"}\n1:{"email":"injected@example.com","name":"Injected Author"}\n2:{"__proto__":"$1","name":"Jane Reporter"}',
+      )}])</script>`,
+      pageUrl: page,
+      includeRawHydration: true,
+    });
+    expect(recordLevel.author.name).toBe("Jane Reporter");
+    expect(recordLevel.author.email).toBeUndefined();
+
+    const inlineObject = parseHtml({
+      html: `<script>self.__next_f.push([1,${JSON.stringify(
+        '0:{"author":{"__proto__":"$1","name":"Jane Reporter"}}\n1:{"email":"injected@example.com"}',
+      )}])</script>`,
+      pageUrl: page,
+      includeRawHydration: true,
+    });
+    expect(inlineObject.author.name).toBe("Jane Reporter");
+    expect(inlineObject.author.email).toBeUndefined();
+    expect(recordLevel.rawHydration).toHaveLength(1);
+    const rawItems = recordLevel.rawHydration as Array<{ value: { author: Record<string, unknown> } }>;
+    const rawAuthor = rawItems[0]!.value.author;
+    expect(Object.getPrototypeOf(rawAuthor)).toBe(Object.prototype);
+    expect(rawAuthor.email).toBeUndefined();
+    expect(JSON.stringify(recordLevel.rawHydration)).not.toContain("injected@example.com");
+    expect(JSON.stringify(inlineObject.rawHydration)).not.toContain("injected@example.com");
+
+    const benignKeys = parseHtml({
+      html: `<script>self.__next_f.push([1,${JSON.stringify(
+        '0:{"author":{"name":"Jane Reporter","constructor":"safe","prototype":"safe"}}',
+      )}])</script>`,
+      pageUrl: page,
+      includeRawHydration: true,
+    });
+    expect(benignKeys.author.name).toBe("Jane Reporter");
+    const benignItems = benignKeys.rawHydration as Array<{ value: { author: Record<string, unknown> } }>;
+    const benignRaw = benignItems[0]!.value.author;
+    expect(Reflect.get(benignRaw, "constructor")).toBe("safe");
+    expect(benignRaw.prototype).toBe("safe");
+  });
 });

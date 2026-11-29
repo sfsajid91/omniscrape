@@ -518,9 +518,11 @@ function collect(
       extractAuthorName(obj.profile)
     ) {
       const outerId =
-        typeof obj.authorId === "string" || (typeof obj.authorId === "number" && Number.isFinite(obj.authorId))
-          ? obj.authorId
-          : undefined;
+        typeof obj.authorId === "string"
+          ? obj.authorId.trim() || undefined
+          : typeof obj.authorId === "number" && Number.isFinite(obj.authorId)
+            ? obj.authorId
+            : undefined;
       const combined = { ...obj.profile, id: outerId ?? obj.profile.id ?? obj.profile.legacy_id };
       const candidate = authorCandidate(combined, `${path}.profile`, source, context, primary, scope);
       if (candidate)
@@ -830,8 +832,10 @@ function authorCandidate(
     (key) =>
       (typeof obj[key] === "string" && !!text(obj[key])) || (typeof obj[key] === "number" && Number.isFinite(obj[key])),
   );
-  const id = idKey ? obj[idKey] : undefined;
-  if (typeof id === "string" || (typeof id === "number" && Number.isFinite(id))) put("id", id, idKey ?? "id");
+  const rawId = idKey ? obj[idKey] : undefined;
+  const id =
+    typeof rawId === "string" ? rawId.trim() : typeof rawId === "number" && Number.isFinite(rawId) ? rawId : undefined;
+  if (id !== undefined && id !== "") put("id", id, idKey ?? "id");
   put("slug", text(obj.slug), "slug");
   const designationKey = ["designation", "role", "job_title", "jobTitle", "title"].find((key) => text(obj[key]));
   const designation = designationKey ? text(obj[designationKey]) : text(getPath(obj, ["metadata", "designation"]));
@@ -903,7 +907,7 @@ function authorCandidate(
     if (slug) put("slug", slug, "profileUrl");
   }
   const identity =
-    explicitUrl ?? (id !== undefined ? `${source}@${publisherNamespace(context)}:${String(id).trim()}` : undefined);
+    explicitUrl ?? (id !== undefined && id !== "" ? `${source}@${publisherNamespace(context)}:${id}` : undefined);
   return { profile, identity, primary, evidence, socialEvidence };
 }
 
@@ -1083,8 +1087,10 @@ function safeRaw(value: unknown, context: PageContext): unknown {
             obj["[Truncated]"] = true;
             break;
           }
+          const key = String(k);
+          if (key === "__proto__") continue;
           const cloned = clone(v, depth + 1);
-          if (cloned !== undefined) obj[String(k)] = cloned;
+          if (cloned !== undefined) obj[key] = cloned;
         }
         return obj;
       }
@@ -1103,7 +1109,7 @@ function safeRaw(value: unknown, context: PageContext): unknown {
       }
       const obj: Record<string, unknown> = {};
       for (const key in item as Record<string, unknown>) {
-        if (!Object.hasOwn(item, key)) continue;
+        if (!Object.hasOwn(item, key) || key === "__proto__") continue;
         if (count >= maxNodes) {
           truncated = true;
           obj["[Truncated]"] = true;

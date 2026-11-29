@@ -59,6 +59,61 @@ describe("review regressions", () => {
     });
     expect(result.author.name).toBe("Alice Reporter");
   });
+  test("does not merge fragment identities that share a non-profile URL even with a DOM link", () => {
+    const people = [1, 2].map((n) => ({
+      "@type": "Person",
+      "@id": `https://example.com/team#person-${n}`,
+      url: "https://example.com/team",
+      name: "Alex Smith",
+      email: `alex${n}@example.com`,
+    }));
+    const result = parseHtml({
+      pageUrl: "https://example.com/story",
+      html: `<script type="application/ld+json">${JSON.stringify({ "@type": "Article", author: people })}</script><a rel="author" href="/team">Alex Smith</a>`,
+    });
+    expect(result.author.name).toBe("Unknown Author");
+    expect(result.authors).toHaveLength(0);
+    const graphEntries = result.review.filter(({ provenance }) => provenance.some((item) => item.source === "json-ld"));
+    expect(graphEntries).toHaveLength(2);
+    expect(graphEntries.map(({ author }) => author.email).sort()).toEqual(["alex1@example.com", "alex2@example.com"]);
+  });
+  test("matches JSON-LD @id person with a non-standard author URL against DOM and hydration", () => {
+    for (const url of [
+      "https://publisher.example/journalists/alice",
+      "https://publisher.example/columnist/alice",
+      "https://publisher.example/bio/alice",
+      "https://alicesmith.example/about",
+    ]) {
+      const ld = `<script type="application/ld+json">${JSON.stringify({
+        "@type": "NewsArticle",
+        url: "https://publisher.example/story",
+        author: {
+          "@type": "Person",
+          "@id": "https://publisher.example/#/schema/person/1",
+          name: "Alice Smith",
+          url,
+          email: "alice@publisher.example",
+        },
+      })}</script>`;
+      const domResult = parseHtml({
+        pageUrl: "https://publisher.example/story",
+        html: `${ld}<a rel="author" href="${url}">Alice Smith</a>`,
+      });
+      expect(domResult.author).toMatchObject({ name: "Alice Smith", email: "alice@publisher.example" });
+      expect(domResult.review).toEqual([]);
+
+      const hydrationResult = parseHtml({
+        pageUrl: "https://publisher.example/story",
+        html: `${ld}<script>window.__INITIAL_STATE__ = ${JSON.stringify({ story: { author: { name: "Alice Smith", url, jobTitle: "Columnist" } } })};</script>`,
+      });
+      expect(hydrationResult.author).toMatchObject({
+        name: "Alice Smith",
+        email: "alice@publisher.example",
+        designation: "Columnist",
+      });
+      expect(hydrationResult.review).toEqual([]);
+    }
+  });
   test("rejects inline Nuxt reviver containers", () => {
     for (const payload of [
       ["Reactive", { a: { b: 1 } }],

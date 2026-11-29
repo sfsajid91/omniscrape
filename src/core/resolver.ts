@@ -549,6 +549,7 @@ function resolveAuthor(
       if (
         previous !== undefined &&
         previous !== value &&
+        !(field === "id" && String(previous).trim() === String(value).trim()) &&
         !(field === "name" && sameName(String(previous), String(value))) &&
         !(field === "slug" && sameSlug(String(previous), String(value)))
       )

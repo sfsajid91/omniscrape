@@ -83,4 +83,34 @@ describe("identity component isolation", () => {
     expect(result.author.email).toBeUndefined();
     expect(result.author.designation).toBeUndefined();
   });
+
+  test("trims padded CMS string IDs without creating false ID conflicts", () => {
+    const result = parse(
+      cms({
+        authors: [
+          { id: " 42", slug: "alex", name: "Alex Smith", url: "/authors/alex", email: "alex@example.org" },
+          { id: "42 ", slug: "alex", name: "Alex Smith", jobTitle: "Reporter" },
+        ],
+      }),
+    );
+    expect(result.author).toMatchObject({
+      name: "Alex Smith",
+      id: "42",
+      email: "alex@example.org",
+      designation: "Reporter",
+    });
+    expect(result.review).toEqual([]);
+
+    const numericResult = parse(
+      cms({
+        authors: [
+          { id: 42, slug: "alex", name: "Alex Smith", url: "/authors/alex" },
+          { id: " 42 ", slug: "alex", name: "Alex Smith", jobTitle: "Reporter" },
+        ],
+      }),
+    );
+    expect(numericResult.author.id).toBe(42);
+    expect(numericResult.author.designation).toBe("Reporter");
+    expect(numericResult.review).toEqual([]);
+  });
 });

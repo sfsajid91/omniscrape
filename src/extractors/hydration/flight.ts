@@ -669,6 +669,7 @@ export function parseFlightRecords(
       origins.set(output, record.path);
       for (const [key, child] of Object.entries(record.value)) {
         if (exhausted()) break;
+        if (key === "__proto__") continue;
         output[key] = resolveValue(child, `${record.path}.${key}`, depth + 1);
       }
       resolving.delete(normalizedId);
@@ -715,6 +716,7 @@ export function parseFlightRecords(
       origins.set(output, path);
       for (const [key, child] of Object.entries(value)) {
         if (exhausted()) break;
+        if (key === "__proto__") continue;
         output[key] = resolveValue(child, `${path}.${key}`, depth + 1);
       }
       return output;

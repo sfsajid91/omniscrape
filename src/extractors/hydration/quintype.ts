@@ -32,10 +32,13 @@ function addField(
   });
 }
 
-function isValidId(value: unknown): value is string | number {
-  return (
-    (typeof value === "number" && Number.isFinite(value)) || (typeof value === "string" && value.trim().length > 0)
-  );
+function normalizeId(value: unknown): string | number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed.length > 0) return trimmed;
+  }
+  return undefined;
 }
 
 export function correlateQuintypeCollectionEntities(
@@ -47,7 +50,7 @@ export function correlateQuintypeCollectionEntities(
 ): void {
   if (!isRecord(root)) return;
   const authorObj = isRecord(root.author) ? root.author : undefined;
-  const authorId = authorObj && isValidId(authorObj.id) ? authorObj.id : undefined;
+  const authorId = authorObj ? normalizeId(authorObj.id) : undefined;
   const authorName = authorObj ? personName(authorObj.name ?? authorObj["author-name"]) : undefined;
 
   const explicitUrl = authorObj
@@ -62,8 +65,7 @@ export function correlateQuintypeCollectionEntities(
     } catch {}
   }
   const rootIdentity =
-    explicitUrl ??
-    (authorId !== undefined ? `${sourceName}@${publisherNamespace(context)}:${String(authorId).trim()}` : undefined);
+    explicitUrl ?? (authorId !== undefined ? `${sourceName}@${publisherNamespace(context)}:${authorId}` : undefined);
 
   const collectionKey = isRecord(root.authorCollection)
     ? "authorCollection"
@@ -88,7 +90,7 @@ export function correlateQuintypeCollectionEntities(
     const story = isRecord(item.story) ? item.story : undefined;
     if (!story) continue;
     const rawOwnerId = story["owner-id"] ?? story.ownerId;
-    const ownerId = isValidId(rawOwnerId) ? rawOwnerId : undefined;
+    const ownerId = normalizeId(rawOwnerId);
     const itemPath = `${rootPath}.${collectionKey}.items[${itemIndex}].story`;
 
     const candidatesToCheck: Array<{ author: Record<string, unknown>; path: string }> = [];
@@ -126,7 +128,7 @@ export function correlateQuintypeCollectionEntities(
     for (const { author: cand, path: candPath } of candidatesToCheck) {
       const email = emailAddress(cand.email);
       if (!email) continue;
-      const cId = isValidId(cand.id) ? cand.id : undefined;
+      const cId = normalizeId(cand.id);
 
       if (authorId !== undefined && cId !== undefined && String(cId) === String(authorId)) {
         if (!seenAuthorEmails.has(email)) {
@@ -138,7 +140,7 @@ export function correlateQuintypeCollectionEntities(
               primary: true,
               profile: {
                 name,
-                id: typeof cId === "number" ? cId : String(cId),
+                id: cId,
                 ...(rootSlug ? { slug: rootSlug } : {}),
                 email,
                 emails: [email],

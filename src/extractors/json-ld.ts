@@ -674,7 +674,8 @@ function personCandidate(
   const hasUrlFragment = !!preferredUrl && new URL(preferredUrl).hash.length > 1;
   const identity = idUrl ?? preferredUrl;
   const identityKind = idUrl || hasUrlFragment ? "jsonld-id" : undefined;
-  const profileIdentity = preferredUrl && isAuthorProfileUrl(preferredUrl) ? preferredUrl : undefined;
+  const profileIdentity =
+    preferredUrl && (!hasUrlFragment || isAuthorProfileUrl(preferredUrl)) ? preferredUrl : undefined;
   return {
     profile,
     identity,
