@@ -571,4 +571,66 @@ describe("identity component isolation", () => {
     expect(result.author.name).toBe("Unknown Author");
     expect(result.authors).toEqual([]);
   });
+
+  test("does not merge distinct explicit profile URLs through a slug bridge and stays order-independent", () => {
+    const a = { id: 42, slug: "alex", name: "Alex Smith", bio: "ID-only bio" };
+    const b = { id: 42, url: "/authors/alex-other", name: "Alex Smith", jobTitle: "Other Role" };
+    const ab = parse(cms({ authors: [a, b] }) + ld);
+    const ba = parse(cms({ authors: [b, a] }) + ld);
+    const commentB = parse(cms({ authors: [a], comments: [{ author: b }] }) + ld);
+
+    expect(ab.author.name).toBe("Unknown Author");
+    expect(ba.author.name).toBe("Unknown Author");
+    expect(commentB.author.name).toBe("Unknown Author");
+    expect(ab.authors).toEqual([]);
+    expect(ba.authors).toEqual([]);
+    expect(commentB.authors).toEqual([]);
+  });
+
+  test("retains primary JSON-LD @id and DOM match when a non-primary CMS ID appears on another URL", () => {
+    const commentsHtml = cms({
+      comments: [
+        { author: { id: 42, name: "Alex Smith", url: "/authors/alex", bio: "Comment bio" } },
+        { author: { id: 42, name: "Bob Writer", url: "/authors/bob" } },
+      ],
+    });
+    const dom = `<div class="byline"><a href="/authors/alex">Alex Smith</a></div>`;
+    const withId = `<script type="application/ld+json">${JSON.stringify({
+      "@type": "NewsArticle",
+      url: pageUrl,
+      author: {
+        "@type": "Person",
+        "@id": "#alex",
+        name: "Alex Smith",
+        url: "/authors/alex",
+        email: "alex@example.org",
+      },
+    })}</script>`;
+    const withoutId = `<script type="application/ld+json">${JSON.stringify({
+      "@type": "NewsArticle",
+      url: pageUrl,
+      author: { "@type": "Person", name: "Alex Smith", url: "/authors/alex", email: "alex@example.org" },
+    })}</script>`;
+
+    const withIdResult = parse(commentsHtml + withId + dom);
+    const withoutIdResult = parse(commentsHtml + withoutId + dom);
+    expect(withIdResult.author).toMatchObject({ name: "Alex Smith", email: "alex@example.org" });
+    expect(withoutIdResult.author).toMatchObject({ name: "Alex Smith", email: "alex@example.org" });
+    expect(withIdResult.authors).toHaveLength(1);
+    expect(withoutIdResult.authors).toHaveLength(1);
+  });
+
+  test("does not promote conflicting records sharing a canonical CMS ID into co-authors", () => {
+    const result = parse(
+      cms({
+        authors: [
+          { id: 42, slug: "alice", name: "Alice Reporter", url: "/authors/alice", email: "one@example.org" },
+          { id: 42, slug: "alice", name: "Alice Reporter", jobTitle: "Reporter" },
+        ],
+        comments: [{ author: { id: 99, slug: "alice", name: "Other Alice", url: "/authors/alice" } }],
+      }),
+    );
+    expect(result.author.name).toBe("Unknown Author");
+    expect(result.authors).toEqual([]);
+  });
 });

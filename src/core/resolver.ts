@@ -158,12 +158,13 @@ function slugOf(candidate: AuthorCandidate): string | undefined {
   return typeof slug === "string" && slug.trim() ? slug.trim().toLowerCase() : undefined;
 }
 
+type IdentityMatcher = ((a: AuthorCandidate, b: AuthorCandidate) => boolean) & {
+  cmsId: (candidate: AuthorCandidate) => string | undefined;
+};
+
 // Build alias components once. A contested component keeps only exact identities:
 // accepting any edge in it could create a transitive identity collision.
-function identityIndex(
-  candidates: AuthorCandidate[],
-  pageUrl: string,
-): (a: AuthorCandidate, b: AuthorCandidate) => boolean {
+function identityIndex(candidates: AuthorCandidate[], pageUrl: string): IdentityMatcher {
   const identities = new Map<AuthorCandidate, string | undefined>();
   const cachedId = (candidate: AuthorCandidate): string | undefined => {
     if (!identities.has(candidate)) identities.set(candidate, candidateIdentity(candidate));
@@ -297,6 +298,15 @@ function identityIndex(
       if (left !== right) cmsAliases.set(left, right);
     } else profileIds.set(key, cms);
   }
+  const exactCms = new Map<string, number>();
+  unique.forEach((candidate, i) => {
+    const cms = cmsKey(candidate);
+    if (!cms) return;
+    const canonical = canonicalCms(cms);
+    const prior = exactCms.get(canonical);
+    if (prior !== undefined) join(i, prior);
+    else exactCms.set(canonical, i);
+  });
   const profileCms = new Map<string, Set<string>>();
   const cmsProfiles = new Map<string, Set<string>>();
   for (const candidate of unique) {
@@ -329,13 +339,7 @@ function identityIndex(
         : candidate.profileIdentity && comparableHttpUrl(candidate.profileIdentity);
     if (profile) component.urls.add(profile);
   });
-  const urlHasCleanCms = (url: string): boolean => {
-    const claimed = profileCms.get(url);
-    if (!claimed || claimed.size === 0) return true;
-    if (claimed.size > 1) return false;
-    const onlyCms = claimed.values().next().value!;
-    return (cmsProfiles.get(onlyCms)?.size ?? 0) <= 1;
-  };
+  const urlHasCleanCms = (url: string): boolean => (profileCms.get(url)?.size ?? 0) <= 1;
   const exactProfileUrl = (candidate: AuthorCandidate, id: string): string | undefined => {
     if (candidate.identityKind === "jsonld-id") {
       const profile = graphProfileUrl(candidate, id);
@@ -388,7 +392,7 @@ function identityIndex(
     lookup.set(candidate, key);
     return key;
   };
-  return (a, b) => {
+  const matches = (a: AuthorCandidate, b: AuthorCandidate): boolean => {
     if (a === b) return true;
     const left = cachedId(a);
     const right = cachedId(b);
@@ -418,6 +422,12 @@ function identityIndex(
     if (key === undefined || key !== componentKey(b)) return false;
     return !contestedComponents.has(key);
   };
+  return Object.assign(matches, {
+    cmsId: (candidate: AuthorCandidate): string | undefined => {
+      const cms = cmsKey(candidate);
+      return cms ? canonicalCms(cms) : undefined;
+    },
+  });
 }
 
 const GENERIC_BYLINE_NAMES = new Set(["staff reporter", "staff writer", "newsroom", "news desk", "editorial staff"]);
@@ -903,12 +913,19 @@ function resolveAuthors(
     ),
   );
   const hasConflictingExactIdentity = (members: AuthorCandidate[]): boolean => {
-    const seen = new Set<string>();
+    const seenIds = new Set<string>();
+    const seenCms = new Set<string>();
     for (const member of members) {
       const id = candidateIdentity(member);
-      if (!id) continue;
-      if (seen.has(id)) return true;
-      seen.add(id);
+      if (id) {
+        if (seenIds.has(id)) return true;
+        seenIds.add(id);
+      }
+      const cms = matches.cmsId(member);
+      if (cms) {
+        if (seenCms.has(cms)) return true;
+        seenCms.add(cms);
+      }
     }
     return false;
   };
