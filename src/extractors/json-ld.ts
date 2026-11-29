@@ -436,6 +436,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           anyFragmentMatchesPage;
         const primary = primaryPersonKeys.has(key) || rootProfile || pageBound;
         const scope = primaryPersonScopes.get(key) ?? (pageBound ? "profile" : "page");
+        const allowPageUrl = scope === "profile" || (primary && isAuthorProfileUrl(context.pageUrl));
         const candidate = personCandidate(
           fragment.value,
           fragment.path,
@@ -443,7 +444,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           primary,
           scope,
           fragment.fieldPaths,
-          personUrlInfoFor(fragment.value, fragment.path, scope === "profile"),
+          personUrlInfoFor(fragment.value, fragment.path, allowPageUrl),
         );
         if (!candidate) continue;
         const groups = primaryPersonGroups.get(key);
@@ -485,17 +486,20 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
       if (current) {
         for (const linked of getLinked(entity.author, `${entry.path}.author`)) {
           if (!isRelatedPerson(linked.value) || emitted.has(linked.path)) continue;
+          const key = entityKey(linked.value, linked.path, context);
+          const scope = primaryPersonScopes.get(key) ?? "byline";
+          const allowPageUrl = scope === "profile" || isAuthorProfileUrl(context.pageUrl);
           const candidate = personCandidate(
             linked.value,
             linked.path,
             context,
             true,
-            "byline",
+            scope,
             linked.fieldPaths,
-            personUrlInfoFor(linked.value, linked.path),
+            personUrlInfoFor(linked.value, linked.path, allowPageUrl),
           );
           if (!candidate) continue;
-          const groups = primaryPersonGroups.get(entityKey(linked.value, linked.path, context));
+          const groups = primaryPersonGroups.get(key);
           if (groups?.length) candidate.authorshipGroups = [...groups];
           emitted.add(linked.path);
           recordAuthor(candidate, linked.value, linked.path);
@@ -854,7 +858,7 @@ function personCandidate(
   const preferredHasFragment = !!preferredUrl && hasUrlFragment(preferredUrl);
   const identity = resolvedId ?? preferredUrl;
   const identityKind = resolvedId || preferredHasFragment ? "jsonld-id" : undefined;
-  const allowPageUrl = scope === "profile";
+  const allowPageUrl = scope === "profile" || (primary && isAuthorProfileUrl(context.pageUrl));
   const profileIdentity =
     explicitUrl && isProfileCandidateUrl(explicitUrl, context, allowPageUrl)
       ? fallbackUrl &&

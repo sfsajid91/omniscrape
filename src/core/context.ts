@@ -191,7 +191,7 @@ function getPageScope(context: PageContext): PageScope {
     try {
       const parsed = new URL(comparable);
       pageHosts.add(parsed.host.toLowerCase().replace(/^www\./, ""));
-      if (parsed.search) {
+      if (parsed.search && parsed.pathname.split("/").filter(Boolean).length > 0) {
         const queryless = comparableHttpUrl(`${parsed.origin}${parsed.pathname}`);
         if (queryless) pageUrls.add(queryless);
       }
@@ -214,17 +214,17 @@ export function isIndividualProfileUrl(url: string, context: PageContext, allowP
   const comparable = comparableHttpUrl(url);
   if (!comparable) return false;
   const { pageUrls, pageHosts } = getPageScope(context);
-  if (allowPageUrl && pageUrls.has(comparable)) return true;
   try {
     const parsed = new URL(comparable);
     const segments = parsed.pathname
       .split("/")
       .filter(Boolean)
       .map((segment) => segment.toLowerCase());
+    if (segments.length > 0 && COLLECTIVE_DIRECTORY_SEGMENTS.has(segments[segments.length - 1]!)) return false;
+    if (allowPageUrl && pageUrls.has(comparable)) return true;
     if (segments.length === 0 && !parsed.search) {
       return !pageHosts.has(parsed.host.toLowerCase().replace(/^www\./, ""));
     }
-    if (segments.length > 0 && COLLECTIVE_DIRECTORY_SEGMENTS.has(segments[segments.length - 1]!)) return false;
     if (isAuthorProfileUrl(comparable)) return true;
     return !pageUrls.has(comparable);
   } catch {

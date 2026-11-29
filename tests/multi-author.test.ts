@@ -1982,5 +1982,98 @@ describe("confirmed authors array", () => {
       expect(splitRes.authors).toHaveLength(1);
       expect(splitRes.review.every(({ reason }) => reason === "conflicting_value")).toBe(true);
     }
+
+    // Collective directory pages (/team) never become individual profile URLs even with allowPageUrl
+    const teamSplit = parseHtml({
+      pageUrl: "https://example.com/team",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Person",
+            "@id": "https://example.com/authors/alex",
+            name: "Alex Smith",
+            url: "https://example.com/team",
+          },
+          {
+            "@type": "Person",
+            "@id": "https://example.com/authors/alex",
+            url: "https://example.com/authors/alex",
+            email: "alex@example.org",
+          },
+        ],
+      }),
+    });
+    expect(teamSplit.author).toMatchObject({ name: "Alex Smith", email: "alex@example.org" });
+    expect(teamSplit.authors).toHaveLength(1);
+
+    const teamNoMerge = parseHtml({
+      pageUrl: "https://example.com/team",
+      html: `${ld({
+        "@context": "https://schema.org",
+        "@type": "Person",
+        "@id": "#alice",
+        name: "Alice Doe",
+        url: "https://example.com/team",
+        email: "alice@example.org",
+      })}<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+        props: {
+          pageProps: { author: { name: "Alice Doe", url: "https://example.com/team", bio: "Merged via /team" } },
+        },
+      })}</script>`,
+    });
+    expect(teamNoMerge.author.name).toBe("Unknown Author");
+    expect(teamNoMerge.author.bio).toBeUndefined();
+
+    // Query-routed root profile pages (/?author=42) do not treat bare homepage / as a profile URL
+    const rootQuerySplit = parseHtml({
+      pageUrl: "https://example.com/?author=42",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "ProfilePage", mainEntity: { "@id": "https://example.com/entities/42" } },
+          {
+            "@type": "Person",
+            "@id": "https://example.com/entities/42",
+            name: "Alex Smith",
+            url: "https://example.com/?author=42",
+          },
+          {
+            "@type": "Person",
+            "@id": "https://example.com/entities/42",
+            url: "https://example.com/",
+            email: "alex@example.org",
+          },
+        ],
+      }),
+    });
+    expect(rootQuerySplit.author).toMatchObject({ name: "Alex Smith", email: "alex@example.org" });
+    expect(rootQuerySplit.authors).toHaveLength(1);
+
+    // Root Person on an isAuthorProfileUrl page with a custom canonical URL retains profile reconciliation
+    const authorCanonicalCustom = parseHtml({
+      pageUrl: "https://example.com/author/alex",
+      html: `<link rel="canonical" href="https://example.com/columnists/alex">${ld({
+        "@context": "https://schema.org",
+        "@type": "Person",
+        "@id": "#alex",
+        name: "Alex Smith",
+        url: "https://example.com/columnists/alex",
+        email: "alex@example.org",
+      })}<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+        props: {
+          pageProps: {
+            author: { name: "Alex Smith", url: "https://example.com/columnists/alex", bio: "Senior Columnist" },
+          },
+        },
+      })}</script>`,
+    });
+    expect(authorCanonicalCustom.author).toMatchObject({
+      name: "Alex Smith",
+      email: "alex@example.org",
+      bio: "Senior Columnist",
+    });
+    expect(authorCanonicalCustom.authors).toHaveLength(1);
+    expect(authorCanonicalCustom.review).toEqual([]);
   });
 });
