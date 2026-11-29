@@ -12,7 +12,7 @@ import {
   type ReviewAuthor,
   type TechStack,
 } from "../types";
-import { comparableHttpUrl, foldLatinDiacritics, isAuthorProfileUrl } from "../values";
+import { authorSlugFromUrl, comparableHttpUrl, foldLatinDiacritics, isAuthorProfileUrl } from "../values";
 import { isIndividualProfileUrl, type PageContext } from "./context";
 import type { AuthorCandidate, ExtractedData, ValueEvidence } from "./evidence";
 
@@ -263,11 +263,15 @@ export function identityIndex(candidates: AuthorCandidate[], pageUrl: string): I
       }
       (graph ? group.graphs : group.urls).push(i);
     }
-    const slug = slugOf(candidate);
-    if (!slug) return;
+    const bridgeSlug =
+      graph && profile
+        ? (slugOf(candidate) ??
+          (isAuthorProfileUrl(profile) ? authorSlugFromUrl(profile)?.trim().toLowerCase() : undefined))
+        : slugOf(candidate);
+    if (!bridgeSlug) return;
     if (profile) {
       try {
-        bucket(bridges, `${new URL(profile).host.toLowerCase().replace(/^www\./, "")}:${slug}`).urls.push(i);
+        bucket(bridges, `${new URL(profile).host.toLowerCase().replace(/^www\./, "")}:${bridgeSlug}`).urls.push(i);
       } catch {
         /* Invalid profile URL. */
       }
@@ -275,7 +279,7 @@ export function identityIndex(candidates: AuthorCandidate[], pageUrl: string): I
       const parsed = parseCmsIdentity(candidate);
       if (parsed) {
         const publisher = parsed.publisher.replace(/^www\./, "");
-        bucket(bridges, `${publisher}:${slug}`).cms.push(i);
+        bucket(bridges, `${publisher}:${bridgeSlug}`).cms.push(i);
       }
     }
   });

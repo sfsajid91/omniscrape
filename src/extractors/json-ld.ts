@@ -737,7 +737,9 @@ function pageMatches(candidate: string, context: PageContext): boolean {
 
 function personMatchesPage(entity: Entity, context: PageContext): boolean {
   const profileUrl = httpUrl(entity.url, context.baseUrl);
-  return profileUrl ? pageMatches(profileUrl, context) : false;
+  if (profileUrl) return pageMatches(profileUrl, context);
+  const idUrl = httpIdUrl(entity["@id"], context.baseUrl);
+  return !!idUrl && !hasUrlFragment(idUrl) && pageMatches(idUrl, context);
 }
 
 function httpIdUrl(value: unknown, baseUrl: string): string | undefined {
@@ -841,10 +843,6 @@ function personCandidate(
   if (socials.length) put("socials", socials, sourcePath("sameAs", `${path}.sameAs`));
   if (Object.keys(profile).length === 0) return undefined;
   const explicitUrl = httpUrl(entity.url, context.baseUrl);
-  if (explicitUrl) {
-    const slug = authorSlugFromUrl(explicitUrl);
-    if (slug) put("slug", slug, sourcePath("url", `${path}.url`));
-  }
   const { sharedUrls, hasAnyUrl } = urlInfo;
   const idUrl = httpIdUrl(entity["@id"], context.baseUrl);
   const rawId = text(entity["@id"]);
@@ -859,19 +857,23 @@ function personCandidate(
   const identity = resolvedId ?? preferredUrl;
   const identityKind = resolvedId || preferredHasFragment ? "jsonld-id" : undefined;
   const allowPageUrl = scope === "profile" || (primary && isAuthorProfileUrl(context.pageUrl));
+  const explicitIsProfile = !!explicitUrl && isProfileCandidateUrl(explicitUrl, context, allowPageUrl);
+  if (explicitIsProfile) {
+    const slug = authorSlugFromUrl(explicitUrl);
+    if (slug) put("slug", slug, sourcePath("url", `${path}.url`));
+  }
   const idProfileFallback =
     sharedUrls.length === 0 && idUrl && !hasUrlFragment(idUrl) && isProfileCandidateUrl(idUrl, context, allowPageUrl)
       ? idUrl
       : undefined;
-  const profileIdentity =
-    explicitUrl && isProfileCandidateUrl(explicitUrl, context, allowPageUrl)
-      ? fallbackUrl &&
-        hasUrlFragment(explicitUrl) &&
-        !hasUrlFragment(fallbackUrl) &&
-        comparableHttpUrl(fallbackUrl) === comparableHttpUrl(explicitUrl)
-        ? fallbackUrl
-        : explicitUrl
-      : (fallbackUrl ?? idProfileFallback);
+  const profileIdentity = explicitIsProfile
+    ? fallbackUrl &&
+      hasUrlFragment(explicitUrl) &&
+      !hasUrlFragment(fallbackUrl) &&
+      comparableHttpUrl(fallbackUrl) === comparableHttpUrl(explicitUrl)
+      ? fallbackUrl
+      : explicitUrl
+    : (fallbackUrl ?? idProfileFallback);
   const claimedProfileIdentities = sharedUrls.length > 1 ? sharedUrls : undefined;
   return {
     profile,

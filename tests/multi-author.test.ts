@@ -2345,5 +2345,102 @@ describe("confirmed authors array", () => {
       bio: "Personal blog",
     });
     expect(paginatedRootProfile.review).toEqual([]);
+
+    // Rejected non-profile entity.url must not populate slug or falsely bridge to CMS authors
+    const nextPayload = (pageProps: unknown) =>
+      `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({ props: { pageProps } })}</script>`;
+    const splitRejectedSlugNoBridge = parseHtml({
+      pageUrl: "https://example.com/news/story-1",
+      html: `${ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "NewsArticle", url: "https://example.com/news/story-1", author: { "@id": "#alice" } },
+          {
+            "@type": "Person",
+            "@id": "#alice",
+            name: "Alice Doe",
+            url: "https://example.com/team",
+            email: "alice@example.org",
+          },
+          { "@type": "Person", "@id": "#alice", url: "https://example.com/authors/alice" },
+        ],
+      })}${nextPayload({
+        article: { author: { name: "Alice Doe", id: 99, slug: "team", bio: "Wrong CMS merge" } },
+      })}`,
+    });
+    expect(splitRejectedSlugNoBridge.author.name).toBe("Unknown Author");
+    expect(splitRejectedSlugNoBridge.review).toHaveLength(2);
+
+    const idFallbackRejectedSlugNoBridge = parseHtml({
+      pageUrl: "https://example.com/news/story-1",
+      html: `${ld({
+        "@context": "https://schema.org",
+        "@type": "NewsArticle",
+        url: "https://example.com/news/story-1",
+        author: {
+          "@type": "Person",
+          "@id": "https://example.com/authors/alice",
+          name: "Alice Doe",
+          url: "https://example.com/news/story-1",
+          email: "alice@example.org",
+        },
+      })}${nextPayload({
+        article: { author: { name: "Alice Doe", id: 42, slug: "story-1", bio: "Wrong CMS merge" } },
+      })}`,
+    });
+    expect(idFallbackRejectedSlugNoBridge.author.name).toBe("Unknown Author");
+    expect(idFallbackRejectedSlugNoBridge.review).toHaveLength(2);
+
+    const idFallbackRealSlugBridge = parseHtml({
+      pageUrl: "https://example.com/news/story-1",
+      html: `${ld({
+        "@context": "https://schema.org",
+        "@type": "NewsArticle",
+        url: "https://example.com/news/story-1",
+        author: {
+          "@type": "Person",
+          "@id": "https://example.com/authors/alice",
+          name: "Alice Doe",
+          url: "https://example.com/team",
+          email: "alice@example.org",
+        },
+      })}${nextPayload({
+        article: { author: { name: "Alice Doe", id: 42, slug: "alice", bio: "Real Alice Bio" } },
+      })}`,
+    });
+    expect(idFallbackRealSlugBridge.author).toMatchObject({
+      name: "Alice Doe",
+      id: 42,
+      slug: "alice",
+      bio: "Real Alice Bio",
+      email: "alice@example.org",
+    });
+    expect(idFallbackRealSlugBridge.review).toEqual([]);
+
+    // Standalone root Person with fragmentless @id === pageUrl (without url) reconciles on non-/author/ pages
+    for (const rootPageUrl of [
+      "https://alice.example/",
+      "https://example.com/about-alice",
+      "https://example.com/?author=1",
+    ]) {
+      const rootIdRes = parseHtml({
+        pageUrl: rootPageUrl,
+        html: `${ld({
+          "@context": "https://schema.org",
+          "@type": "Person",
+          "@id": rootPageUrl,
+          name: "Alice Doe",
+          email: "alice@example.org",
+        })}${nextPayload({
+          author: { name: "Alice Doe", url: rootPageUrl, bio: "Personal profile" },
+        })}`,
+      });
+      expect(rootIdRes.author).toMatchObject({
+        name: "Alice Doe",
+        email: "alice@example.org",
+        bio: "Personal profile",
+      });
+      expect(rootIdRes.review).toEqual([]);
+    }
   });
 });
