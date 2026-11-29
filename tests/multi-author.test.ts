@@ -3033,5 +3033,121 @@ describe("confirmed authors array", () => {
       }),
     });
     expect(queryPaginatedCollectiveSegment.author.name).toBe("Unknown Author");
+
+    // Split @id profile where a nested fragment supplies corroborating page-matching url resolves cleanly
+    const splitNestedUrlCorroboration = parseHtml({
+      pageUrl: "https://example.com/authors/alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "Person", "@id": "https://example.com/authors/alice", name: "Alice Real" },
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/story-1",
+            headline: "Story 1",
+            author: {
+              "@type": "Person",
+              "@id": "https://example.com/authors/alice",
+              url: "https://example.com/authors/alice",
+              email: "alice@example.org",
+            },
+          },
+        ],
+      }),
+    });
+    expect(splitNestedUrlCorroboration.author).toMatchObject({
+      name: "Alice Real",
+      slug: "alice",
+      email: "alice@example.org",
+    });
+    expect(splitNestedUrlCorroboration.review).toEqual([]);
+
+    // AboutPage / WebPage inline mainEntity person with page-matching url resolves cleanly
+    const aboutPageInlineMainEntity = parseHtml({
+      pageUrl: "https://example.com/about",
+      html: ld({
+        "@context": "https://schema.org",
+        "@type": "AboutPage",
+        url: "https://example.com/about",
+        mainEntity: {
+          "@type": "Person",
+          name: "Alice Real",
+          url: "https://example.com/about",
+          email: "alice@example.org",
+        },
+      }),
+    });
+    expect(aboutPageInlineMainEntity.author).toMatchObject({ name: "Alice Real", email: "alice@example.org" });
+    expect(aboutPageInlineMainEntity.review).toEqual([]);
+
+    // Non-homepage listing pages and non-current related articles never promote listed authors or override DOM bylines
+    const sectionMultiAuthorListing = parseHtml({
+      pageUrl: "https://news.example/category/tech",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "NewsArticle", url: "https://news.example/story-1", headline: "S1", author: { "@id": "#alice" } },
+          { "@type": "NewsArticle", url: "https://news.example/story-2", headline: "S2", author: { "@id": "#bob" } },
+          { "@type": "Person", "@id": "#alice", name: "Alice", url: "https://news.example/category/tech" },
+          { "@type": "Person", "@id": "#bob", name: "Bob", url: "https://news.example/authors/bob" },
+        ],
+      }),
+    });
+    expect(sectionMultiAuthorListing.author.name).toBe("Unknown Author");
+
+    const relatedArticleDomByline = parseHtml({
+      pageUrl: "https://news.example/articles/story-2",
+      html: `<article><span class="byline">By Real Author</span></article>${ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            url: "https://news.example/articles/story-1",
+            headline: "Related",
+            author: { "@id": "#alice" },
+          },
+          { "@type": "Person", "@id": "#alice", name: "Alice Related", url: "https://news.example/articles/story-2" },
+        ],
+      })}`,
+    });
+    expect(relatedArticleDomByline.author.name).toBe("Real Author");
+
+    const relatedArticleNoUrl = parseHtml({
+      pageUrl: "https://news.example/articles/story-2",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            url: "https://news.example/articles/story-1",
+            headline: "Related",
+            author: { "@id": "#alice" },
+          },
+          { "@type": "Person", "@id": "#alice", name: "Alice Related" },
+        ],
+      }),
+    });
+    expect(relatedArticleNoUrl.author.name).toBe("Unknown Author");
+
+    // Query-routed collective-segment profile URLs do not fabricate slug "authors" or conflict with hydration slug
+    const queryCollectiveWithHydrationSlug = parseHtml({
+      pageUrl: "https://example.com/authors?id=42",
+      html: `${ld({
+        "@context": "https://schema.org",
+        "@type": "Person",
+        url: "https://example.com/authors?id=42",
+        name: "Alice Real",
+        email: "alice@example.org",
+      })}${nextPayload({
+        author: { id: 42, name: "Alice Real", slug: "alice-real", url: "https://example.com/authors?id=42" },
+      })}`,
+    });
+    expect(queryCollectiveWithHydrationSlug.author).toMatchObject({
+      name: "Alice Real",
+      id: 42,
+      slug: "alice-real",
+      email: "alice@example.org",
+    });
+    expect(queryCollectiveWithHydrationSlug.review).toEqual([]);
   });
 });

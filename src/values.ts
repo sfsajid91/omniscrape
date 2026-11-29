@@ -113,10 +113,36 @@ function authorAboutSlug(url: URL): string | undefined {
   return undefined;
 }
 
+const NON_AUTHOR_SLUG_SEGMENTS = new Set([
+  "author",
+  "authors",
+  "profile",
+  "profiles",
+  "team",
+  "staff",
+  "people",
+  "writers",
+  "contributors",
+  "editors",
+  "editorial",
+  "reporters",
+  "journalists",
+  "directory",
+  "masthead",
+]);
+
 export function authorSlugFromUrl(value: string): string | undefined {
   const url = new URL(value);
+  const about = authorAboutSlug(url);
+  if (about) return about;
   const path = url.pathname.replace(/\/page\/\d+\/?$/i, "/");
-  return authorAboutSlug(url) ?? path.split("/").filter(Boolean).at(-1);
+  const segments = path.split("/").filter(Boolean);
+  const last = segments.at(-1);
+  if (!last) return undefined;
+  const lower = last.toLowerCase();
+  if (/\.(?:php|asp|aspx|jsp|cgi|cfm)$/i.test(lower)) return undefined;
+  if (NON_AUTHOR_SLUG_SEGMENTS.has(lower) && !isAuthorProfileUrl(value)) return undefined;
+  return last;
 }
 
 export function isAuthorProfileUrl(value: string): boolean {

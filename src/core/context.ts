@@ -223,7 +223,6 @@ function normalizePageScopeUrl(raw: string): NormalizedPageUrl | undefined {
 interface PageScope {
   pageUrls: Set<string>;
   pageHosts: Set<string>;
-  hasRootHomepage: boolean;
 }
 
 const pageScopeCache = new WeakMap<PageContext, PageScope>();
@@ -233,13 +232,11 @@ function getPageScope(context: PageContext): PageScope {
   if (cached) return cached;
   const pageUrls = new Set<string>();
   const pageHosts = new Set<string>();
-  let hasRootHomepage = false;
   const addUrl = (raw: string) => {
     const info = normalizePageScopeUrl(raw);
     if (!info) return;
     pageUrls.add(info.normalized);
     pageHosts.add(info.host);
-    if (info.segments.length === 0 && !info.hasRoutingQuery) hasRootHomepage = true;
   };
   addUrl(context.pageUrl);
   for (const link of context.links) {
@@ -247,7 +244,7 @@ function getPageScope(context: PageContext): PageScope {
     const href = httpUrl(link.href, context.baseUrl);
     if (href) addUrl(href);
   }
-  const scope = { pageUrls, pageHosts, hasRootHomepage };
+  const scope = { pageUrls, pageHosts };
   pageScopeCache.set(context, scope);
   return scope;
 }
@@ -255,10 +252,6 @@ function getPageScope(context: PageContext): PageScope {
 export function isPageScopeUrl(url: string, context: PageContext): boolean {
   const info = normalizePageScopeUrl(url);
   return !!info && getPageScope(context).pageUrls.has(info.normalized);
-}
-
-export function isRootHomepagePage(context: PageContext): boolean {
-  return getPageScope(context).hasRootHomepage;
 }
 
 export function isIndividualProfileUrl(url: string, context: PageContext, allowPageUrl = false): boolean {

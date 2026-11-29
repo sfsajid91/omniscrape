@@ -1,4 +1,4 @@
-import { isIndividualProfileUrl, isPageScopeUrl, isRootHomepagePage, type PageContext } from "../core/context";
+import { isIndividualProfileUrl, isPageScopeUrl, type PageContext } from "../core/context";
 import type { ArticleCandidate, AuthorCandidate, ExtractedData, ValueEvidence } from "../core/evidence";
 import { emptyExtraction } from "../core/evidence";
 import type { AuthorProfile } from "../types";
@@ -311,6 +311,8 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
   const subordinateUpdatePersonKeys = new Set<string>();
   const nonAuthorRolePersonKeys = new Set<string>();
   const listedArticleAuthorKeys = new Set<string>();
+  const profileRootPaths = new Set<string>(rootPaths);
+  const webPageMainEntityKeys = new Set<string>();
   let hasCurrentArticle = false;
   for (const entry of entities) {
     const entity = entry.value;
@@ -320,6 +322,18 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         for (const linked of getLinked(entity[roleField], `${entry.path}.${roleField}`)) {
           if (isRelatedPerson(linked.value)) {
             nonAuthorRolePersonKeys.add(entityKey(linked.value, linked.path, context));
+          }
+        }
+      }
+    }
+    if (isProfileWebPageType(types) && !subordinateLiveBlogPaths.has(entry.path)) {
+      const webPageUrl = httpUrl(entity.url, context.baseUrl) ?? httpIdUrl(entity["@id"], context.baseUrl);
+      const currentWebPage = webPageUrl ? isPageScopeUrl(webPageUrl, context) : rootPaths.has(entry.path);
+      if (currentWebPage) {
+        for (const linked of getLinked(entity.mainEntity, `${entry.path}.mainEntity`)) {
+          if (isRelatedPerson(linked.value)) {
+            profileRootPaths.add(linked.path);
+            webPageMainEntityKeys.add(entityKey(linked.value, linked.path, context));
           }
         }
       }
@@ -434,12 +448,12 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         expandedPersonIds.add(id);
       }
       const fragments = id ? resolveReferences(id) : [entry];
-      const urlMatchesPage = fragments.some(
-        (fragment) =>
-          isRelatedPerson(fragment.value) &&
-          rootPaths.has(fragment.path) &&
-          personUrlMatchesPage(fragment.value, context),
+      const hasProfileRootFragment = fragments.some(
+        (fragment) => isRelatedPerson(fragment.value) && profileRootPaths.has(fragment.path),
       );
+      const urlMatchesPage =
+        hasProfileRootFragment &&
+        fragments.some((fragment) => isRelatedPerson(fragment.value) && personUrlMatchesPage(fragment.value, context));
       const anyFragmentHasIndividualUrl = fragments.some((fragment) => {
         if (!isRelatedPerson(fragment.value)) return false;
         const url = httpUrl(fragment.value.url, context.baseUrl);
@@ -451,34 +465,38 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         fragments.some(
           (fragment) =>
             isRelatedPerson(fragment.value) &&
-            rootPaths.has(fragment.path) &&
+            profileRootPaths.has(fragment.path) &&
             personIdMatchesPage(fragment.value, context),
         );
       const anyFragmentMatchesPage = !hasCurrentArticle && (urlMatchesPage || rootIdMatchesPage);
-      const multiAuthorHomepage = isRootHomepagePage(context) && listedArticleAuthorKeys.size > 1;
       for (const fragment of fragments) {
         if (!isRelatedPerson(fragment.value) || emitted.has(fragment.path)) continue;
         const key = entityKey(fragment.value, fragment.path, context);
         const isSubordinateUpdatePerson =
           subordinateLiveBlogPaths.has(fragment.path) ||
           (subordinateUpdatePersonKeys.has(key) && !primaryPersonKeys.has(key));
-        const isNonAuthorRolePerson = nonAuthorRolePersonKeys.has(key) && !primaryPersonKeys.has(key);
-        const isListedHomepageAuthor = multiAuthorHomepage && listedArticleAuthorKeys.has(key);
+        const isNonAuthorRolePerson =
+          nonAuthorRolePersonKeys.has(key) && !primaryPersonKeys.has(key) && !webPageMainEntityKeys.has(key);
+        const isNonCurrentArticleAuthor =
+          listedArticleAuthorKeys.has(key) &&
+          !primaryPersonKeys.has(key) &&
+          !webPageMainEntityKeys.has(key) &&
+          !isAuthorProfileUrl(context.pageUrl);
         const fragmentUrl = httpUrl(fragment.value.url, context.baseUrl);
         const rootProfile =
           !isSubordinateUpdatePerson &&
           !isNonAuthorRolePerson &&
-          !isListedHomepageAuthor &&
+          !isNonCurrentArticleAuthor &&
           !hasCurrentArticle &&
           personIdentityKeys.size === 1 &&
-          rootPaths.has(fragment.path) &&
+          profileRootPaths.has(fragment.path) &&
           (urlMatchesPage ||
             rootIdMatchesPage ||
             (!fragmentUrl && !anyFragmentHasIndividualUrl && isIndividualProfileUrl(context.pageUrl, context, true)));
         const pageBound =
           !isSubordinateUpdatePerson &&
           !isNonAuthorRolePerson &&
-          !isListedHomepageAuthor &&
+          !isNonCurrentArticleAuthor &&
           primaryPersonKeys.size === 0 &&
           !isAuthorProfileUrl(context.pageUrl) &&
           anyFragmentMatchesPage;
@@ -691,6 +709,11 @@ function schemaTypes(value: unknown): Set<string> {
     if (/^[A-Za-z][\w-]*$/.test(normalized)) types.add(normalized);
   }
   return types;
+}
+
+function isProfileWebPageType(types: Set<string>): boolean {
+  if (types.has("ProfilePage") || types.has("CollectionPage") || types.has("SearchResultsPage")) return false;
+  return types.has("WebPage") || types.has("AboutPage");
 }
 
 function isArticleType(types: Set<string>): boolean {

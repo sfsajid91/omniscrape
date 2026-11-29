@@ -223,8 +223,13 @@ describe("socialLink hardening", () => {
     }
   });
 
-  test("extracts the author slug from a paginated profile URL", () => {
+  test("extracts the author slug from a paginated profile URL and skips collective/script endpoints", () => {
     expect(authorSlugFromUrl("https://example.com/authors/alice/page/2")).toBe("alice");
+    expect(authorSlugFromUrl("https://example.com/authors/staff")).toBe("staff");
+    expect(authorSlugFromUrl("https://example.com/authors?id=42")).toBeUndefined();
+    expect(authorSlugFromUrl("https://example.com/en/authors?id=42")).toBeUndefined();
+    expect(authorSlugFromUrl("https://example.com/profile.php?id=2")).toBeUndefined();
+    expect(authorSlugFromUrl("https://example.com/index.php?author=alice")).toBeUndefined();
   });
 
   test("normalizes localized LinkedIn and /about paths on Substack and Medium", () => {
