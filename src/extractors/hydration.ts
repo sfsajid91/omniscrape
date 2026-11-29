@@ -1087,12 +1087,12 @@ function safeRaw(value: unknown, context: PageContext): unknown {
             obj["[Truncated]"] = true;
             break;
           }
-          let key: string;
-          try {
-            key = String(k);
-          } catch {
-            key = "[Object]";
-          }
+          const key =
+            k === null || (typeof k !== "object" && typeof k !== "function")
+              ? String(k)
+              : Array.isArray(k)
+                ? "[Array]"
+                : "[Object]";
           if (key === "__proto__") continue;
           const cloned = clone(v, depth + 1);
           if (cloned !== undefined) obj[key] = cloned;

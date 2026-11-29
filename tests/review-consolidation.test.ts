@@ -218,4 +218,23 @@ describe("review evidence consolidation", () => {
       ),
     ).toBe(true);
   });
+
+  test("consolidates large conflicting-value review queues quickly without dropping distinct entries", () => {
+    const identity = "https://publisher.example/authors/alice";
+    const count = 1000;
+    const html = Array.from({ length: count }, (_, i) =>
+      profile("Alice Reporter", identity, { email: `alice${i}@example.org` }),
+    ).join("");
+    const start = performance.now();
+    const result = parseHtml({ html, pageUrl: page });
+    const elapsedMs = performance.now() - start;
+
+    expect(result.author.name).toBe("Alice Reporter");
+    expect(result.author.email).toBeUndefined();
+    const conflicts = result.review.filter(({ reason }) => reason === "conflicting_value");
+    expect(conflicts).toHaveLength(count);
+    expect(conflicts[0]?.author.email).toBe("alice0@example.org");
+    expect(conflicts[count - 1]?.author.email).toBe(`alice${count - 1}@example.org`);
+    expect(elapsedMs).toBeLessThan(1000);
+  });
 });

@@ -183,4 +183,65 @@ describe("identity component isolation", () => {
     expect(result.author).toMatchObject({ name: "Alex Smith", id: "123:456", email: "alex@example.org" });
     expect(result.review).toEqual([]);
   });
+
+  test("retains exact JSON-LD @id match across hydration and DOM despite a contested slug", () => {
+    const result = parse(
+      cms({
+        authors: [{ id: 42, slug: "alex", name: "Alex Smith", url: "/authors/alex", email: "alex@example.org" }],
+        comments: [{ author: { id: 99, slug: "alex", name: "Commenter Alex", email: "comment@example.org" } }],
+      }) +
+        `<script type="application/ld+json">${JSON.stringify({
+          "@type": "NewsArticle",
+          url: pageUrl,
+          author: {
+            "@type": "Person",
+            "@id": "#person",
+            name: "Alex Smith",
+            url: "/authors/alex",
+            jobTitle: "Senior Reporter",
+          },
+        })}</script><a rel="author" href="/authors/alex">Alex Smith</a>`,
+    );
+    expect(result.author).toMatchObject({
+      name: "Alex Smith",
+      id: 42,
+      email: "alex@example.org",
+      designation: "Senior Reporter",
+    });
+    expect(result.authors).toHaveLength(1);
+    expect(result.review.some((item) => item.author.email === "comment@example.org")).toBe(true);
+    expect(JSON.stringify(result.author)).not.toContain("comment@example.org");
+  });
+
+  test("keeps two distinct JSON-LD @ids sharing a URL isolated even with a DOM link", () => {
+    const result = parse(
+      `<script type="application/ld+json">${JSON.stringify({
+        "@type": "NewsArticle",
+        url: pageUrl,
+        author: [
+          {
+            "@type": "Person",
+            "@id": "#person-1",
+            name: "Alex Smith",
+            url: "/authors/alex",
+            email: "one@example.org",
+          },
+          {
+            "@type": "Person",
+            "@id": "#person-2",
+            name: "Alex Smith",
+            url: "/authors/alex",
+            email: "two@example.org",
+          },
+        ],
+      })}</script><a rel="author" href="/authors/alex">Alex Smith</a>`,
+    );
+    expect(result.author.name).toBe("Unknown Author");
+    expect(result.authors).toEqual([]);
+    const emails = result.review
+      .filter((item) => item.author.email)
+      .map((item) => item.author.email)
+      .sort();
+    expect(emails).toEqual(["one@example.org", "two@example.org"]);
+  });
 });

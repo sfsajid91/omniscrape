@@ -158,43 +158,6 @@ function slugOf(candidate: AuthorCandidate): string | undefined {
   return typeof slug === "string" && slug.trim() ? slug.trim().toLowerCase() : undefined;
 }
 
-function sameIdentity(a: AuthorCandidate, b: AuthorCandidate): boolean {
-  if (a === b) return true;
-  const left = candidateIdentity(a);
-  const right = candidateIdentity(b);
-  if (left && right && left === right) return true;
-  // Distinct graph identifiers represent distinct entities even with a shared URL.
-  if (a.identityKind === "jsonld-id" && b.identityKind === "jsonld-id") return false;
-  if (a.identityKind === "jsonld-id" || b.identityKind === "jsonld-id") {
-    const graph = a.identityKind === "jsonld-id" ? a : b;
-    const other = graph === a ? b : a;
-    const profile = graph.profileIdentity && comparableHttpUrl(graph.profileIdentity);
-    if (!profile) return false;
-    if (profile === candidateIdentity(other)) return true;
-    return sameIdentity({ ...graph, identity: profile, identityKind: "url" }, other);
-  }
-  // Bridge a CMS ID to a profile URL only within its publisher namespace.
-  // Slugs must never override distinct URLs or distinct CMS IDs.
-  const leftSlug = slugOf(a);
-  const rightSlug = slugOf(b);
-  if (!left || !right || !leftSlug || leftSlug !== rightSlug) return false;
-  const leftIsUrl = /^https?:\/\//i.test(left);
-  const rightIsUrl = /^https?:\/\//i.test(right);
-  if (leftIsUrl === rightIsUrl) return false;
-  const cms = leftIsUrl ? b : a;
-  const source = cms.evidence.id?.source;
-  if (cms.profile.id === undefined || !source?.startsWith("hydration:")) return false;
-  try {
-    const profileUrl = new URL(leftIsUrl ? left : right);
-    const parsed = parseCmsIdentity(cms);
-    if (!parsed) return false;
-    const cmsHost = parsed.publisher.replace(/^www\./, "");
-    return cmsHost === profileUrl.host.toLowerCase().replace(/^www\./, "");
-  } catch {
-    return false;
-  }
-}
-
 // Build alias components once. A contested component keeps only exact identities:
 // accepting any edge in it could create a transitive identity collision.
 function identityIndex(
@@ -236,6 +199,16 @@ function identityIndex(
   };
   const exact = new Map<string, number>();
   const profiles = new Map<string, { urls: number[]; graphs: number[] }>();
+  const profileGraphs = new Map<string, Set<string>>();
+  const graphProfiles = new Map<string, Set<string>>();
+  const addClaim = (map: Map<string, Set<string>>, key: string, value: string) => {
+    let claims = map.get(key);
+    if (!claims) {
+      claims = new Set();
+      map.set(key, claims);
+    }
+    claims.add(value);
+  };
   const bridges = new Map<string, { urls: number[]; cms: number[] }>();
   const bucket = (map: Map<string, { urls: number[]; cms: number[] }>, key: string) => {
     let value = map.get(key);
@@ -258,6 +231,10 @@ function identityIndex(
       : id && /^https?:\/\//i.test(id)
         ? id
         : undefined;
+    if (graph && id && profile) {
+      addClaim(profileGraphs, profile, id);
+      addClaim(graphProfiles, id, profile);
+    }
     if (profile) {
       let group = profiles.get(profile);
       if (!group) {
@@ -314,15 +291,10 @@ function identityIndex(
     const id = cachedId(candidate);
     const cms = cmsKey(candidate);
     if (!id || !/^https?:\/\//i.test(id) || !cms) continue;
-    let claims = profileCms.get(id);
-    if (!claims) {
-      claims = new Set();
-      profileCms.set(id, claims);
-    }
-    claims.add(canonicalCms(cms));
+    addClaim(profileCms, id, canonicalCms(cms));
   }
   const components = new Map<number, { graphs: Set<string>; urls: Set<string>; cms: Set<string> }>();
-  const lookup = new Map<AuthorCandidate, number>();
+  const lookup = new Map<AuthorCandidate, number | undefined>();
   unique.forEach((candidate, i) => {
     const id = cachedId(candidate);
     const key = root(i);
@@ -349,7 +321,12 @@ function identityIndex(
       slugOf(candidate),
     ]);
   const signatures = new Map(unique.map((candidate) => [signature(candidate), lookup.get(candidate)!]));
-  const componentKey = (candidate: AuthorCandidate) => lookup.get(candidate) ?? signatures.get(signature(candidate));
+  const componentKey = (candidate: AuthorCandidate): number | undefined => {
+    if (lookup.has(candidate)) return lookup.get(candidate);
+    const key = signatures.get(signature(candidate));
+    lookup.set(candidate, key);
+    return key;
+  };
   return (a, b) => {
     if (a === b) return true;
     const left = cachedId(a);
@@ -372,6 +349,19 @@ function identityIndex(
         return leftProfile === rightProfile;
       }
       return true;
+    }
+    if ((a.identityKind === "jsonld-id") !== (b.identityKind === "jsonld-id")) {
+      const graph = a.identityKind === "jsonld-id" ? a : b;
+      const graphId = graph === a ? left : right;
+      const otherId = graph === a ? right : left;
+      const graphProfile = graph.profileIdentity && comparableHttpUrl(graph.profileIdentity);
+      if (graphProfile && graphProfile === otherId) {
+        return (
+          (profileGraphs.get(graphProfile)?.size ?? 0) <= 1 &&
+          (graphProfiles.get(graphId)?.size ?? 0) <= 1 &&
+          (profileCms.get(graphProfile)?.size ?? 0) <= 1
+        );
+      }
     }
     const key = componentKey(a);
     if (key === undefined || key !== componentKey(b)) return false;
@@ -414,7 +404,6 @@ interface ReviewCandidate {
 }
 
 function reviewIdentityMatches(left: AuthorCandidate, right: AuthorCandidate): boolean {
-  if (left.identity || right.identity) return sameIdentity(left, right);
   return sameName(left.profile.name, right.profile.name);
 }
 
@@ -429,37 +418,124 @@ function reviewValuesCompatible(left: AuthorCandidate, right: AuthorCandidate): 
   });
 }
 
+type AuthorField = (typeof AUTHOR_FIELDS)[number];
+
+function fieldValueKey(field: AuthorField, value: string | number): string {
+  if (field === "id") return normalizeProfileId(value);
+  if (field === "name") return normalizeName(String(value));
+  if (field === "slug") return normalizeSlug(String(value));
+  return String(value);
+}
+
 function consolidateReview(
   context: PageContext,
   candidates: ReviewCandidate[],
   matches: (a: AuthorCandidate, b: AuthorCandidate) => boolean,
 ): ReviewAuthor[] {
-  const groups: Array<{
+  interface ReviewGroup {
+    order: number;
     reason: ReviewAuthor["reason"];
     candidates: AuthorCandidate[];
     profile: AuthorProfile;
     provenance: ProvenanceItem[];
-  }> = [];
-  for (const { candidate, reason } of candidates) {
-    const group = groups.find(
-      (item) =>
-        item.reason === reason &&
-        item.candidates.every(
-          (previous) =>
-            (previous.identity || candidate.identity
-              ? matches(candidate, previous)
-              : reviewIdentityMatches(previous, candidate)) &&
-            sameName(previous.profile.name, candidate.profile.name) &&
-            reviewValuesCompatible(previous, candidate),
-        ),
+    evidencedFields: Partial<Record<AuthorField, string>>;
+  }
+  interface FieldIndex {
+    byValue: Map<string, ReviewGroup[]>;
+    without: Set<ReviewGroup>;
+  }
+  interface ReviewBucket {
+    groups: ReviewGroup[];
+    fields: Record<AuthorField, FieldIndex>;
+  }
+
+  const groups: ReviewGroup[] = [];
+  const buckets = new Map<ReviewAuthor["reason"], ReviewBucket>();
+  const getBucket = (reason: ReviewAuthor["reason"]): ReviewBucket => {
+    let bucket = buckets.get(reason);
+    if (!bucket) {
+      const fields = {} as Record<AuthorField, FieldIndex>;
+      for (const field of AUTHOR_FIELDS) {
+        fields[field] = { byValue: new Map(), without: new Set() };
+      }
+      bucket = { groups: [], fields };
+      buckets.set(reason, bucket);
+    }
+    return bucket;
+  };
+  const addToFieldIndex = (index: FieldIndex, key: string, group: ReviewGroup) => {
+    let list = index.byValue.get(key);
+    if (!list) {
+      list = [];
+      index.byValue.set(key, list);
+    }
+    list.push(group);
+  };
+  const groupMatches = (group: ReviewGroup, candidate: AuthorCandidate): boolean =>
+    group.candidates.every(
+      (previous) =>
+        (previous.identity || candidate.identity
+          ? matches(candidate, previous)
+          : reviewIdentityMatches(previous, candidate)) && reviewValuesCompatible(previous, candidate),
     );
+
+  for (const { candidate, reason } of candidates) {
     const evidence = candidateProvenance(context, candidate);
+    const bucket = getBucket(reason);
+    const evidenced: Array<[AuthorField, string]> = [];
+    for (const field of AUTHOR_FIELDS) {
+      const value = candidate.profile[field];
+      if (value !== undefined && candidate.evidence[field]) {
+        evidenced.push([field, fieldValueKey(field, value)]);
+      }
+    }
+
+    let group: ReviewGroup | undefined;
+    if (evidenced.length === 0) {
+      group = bucket.groups.find((item) => groupMatches(item, candidate));
+    } else {
+      let bestField = evidenced[0]![0];
+      let bestKey = evidenced[0]![1];
+      let bestSize =
+        (bucket.fields[bestField].byValue.get(bestKey)?.length ?? 0) + bucket.fields[bestField].without.size;
+      for (let i = 1; i < evidenced.length; i++) {
+        const [field, key] = evidenced[i]!;
+        const size = (bucket.fields[field].byValue.get(key)?.length ?? 0) + bucket.fields[field].without.size;
+        if (size < bestSize) {
+          bestField = field;
+          bestKey = key;
+          bestSize = size;
+        }
+      }
+      const index = bucket.fields[bestField];
+      const withValue = index.byValue.get(bestKey);
+      if (withValue) {
+        for (const item of withValue) {
+          if ((!group || item.order < group.order) && groupMatches(item, candidate)) group = item;
+        }
+      }
+      for (const item of index.without) {
+        if (group && item.order >= group.order) break;
+        if (groupMatches(item, candidate)) {
+          group = item;
+          break;
+        }
+      }
+    }
+
     if (group) {
       group.candidates.push(candidate);
       for (const field of AUTHOR_FIELDS) {
         if (group.profile[field] === undefined && candidate.profile[field] !== undefined && candidate.evidence[field]) {
           if (field === "id") group.profile.id = candidate.profile.id;
           else group.profile[field] = String(candidate.profile[field]);
+        }
+      }
+      for (const [field, key] of evidenced) {
+        if (group.evidencedFields[field] === undefined) {
+          group.evidencedFields[field] = key;
+          bucket.fields[field].without.delete(group);
+          addToFieldIndex(bucket.fields[field], key, group);
         }
       }
       const socialKeys = new Set(
@@ -476,7 +552,10 @@ function consolidateReview(
       }
       group.provenance = dedupeProvenance([...group.provenance, ...evidence]);
     } else {
-      groups.push({
+      const evidencedFields: Partial<Record<AuthorField, string>> = {};
+      for (const [field, key] of evidenced) evidencedFields[field] = key;
+      const created: ReviewGroup = {
+        order: groups.length,
         reason,
         candidates: [candidate],
         profile: {
@@ -485,7 +564,15 @@ function consolidateReview(
           socials: [...(candidate.profile.socials ?? [])],
         },
         provenance: evidence,
-      });
+        evidencedFields,
+      };
+      groups.push(created);
+      bucket.groups.push(created);
+      for (const field of AUTHOR_FIELDS) {
+        const key = evidencedFields[field];
+        if (key !== undefined) addToFieldIndex(bucket.fields[field], key, created);
+        else bucket.fields[field].without.add(created);
+      }
     }
   }
   return groups.map(({ reason, profile, provenance }) => ({ reason, author: profile, provenance }));
@@ -495,7 +582,7 @@ function resolveAuthor(
   context: PageContext,
   candidates: AuthorCandidate[],
   provenance: ProvenanceItem[],
-  review: ReviewAuthor[],
+  review: ReviewAuthor[] | undefined,
   fieldPrefix = "author",
   matches = identityIndex(candidates, context.pageUrl),
 ): AuthorProfile {
@@ -520,9 +607,11 @@ function resolveAuthor(
     );
   const reviewCandidates: ReviewCandidate[] = [];
   const addReview = (candidate: AuthorCandidate, reason: ReviewAuthor["reason"]) => {
-    reviewCandidates.push({ candidate, reason });
+    if (review) reviewCandidates.push({ candidate, reason });
   };
-  const flushReview = () => review.push(...consolidateReview(context, reviewCandidates, matches));
+  const flushReview = () => {
+    if (review && reviewCandidates.length) review.push(...consolidateReview(context, reviewCandidates, matches));
+  };
   if (!anchor || ambiguous) {
     for (const candidate of named) addReview(candidate, ambiguous ? "ambiguous_identity" : "different_identity");
     flushReview();
@@ -600,7 +689,9 @@ function resolveAuthor(
       AUTHOR_FIELDS.some((field) => conflicting.has(field) && candidate.profile[field] !== undefined)
     ) {
       addReview(
-        { ...candidate, profile: { ...candidate.profile, name: candidate.profile.name ?? anchor.profile.name } },
+        candidate.profile.name
+          ? candidate
+          : { ...candidate, profile: { ...candidate.profile, name: anchor.profile.name } },
         "conflicting_value",
       );
     }
@@ -729,7 +820,7 @@ function resolveAuthors(
   if (author.name !== "Unknown Author") {
     if (!dedupeAuthorProvenance) {
       const authorProvenance: ProvenanceItem[] = [];
-      resolveAuthor(context, candidates, authorProvenance, [], "authors[0]", matches);
+      resolveAuthor(context, candidates, authorProvenance, undefined, "authors[0]", matches);
       provenance.push(...authorProvenance);
     }
     return [author];

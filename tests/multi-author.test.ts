@@ -314,4 +314,49 @@ describe("confirmed authors array", () => {
     });
     expect(result.authors[1]).toMatchObject({ name: "Bob Writer", id: 99 });
   });
+
+  test("deduplicates alias-matched JSON-LD @id and URL co-authors despite slug-colliding commenters", () => {
+    const cmsHtml = `<script id="static-page">${JSON.stringify({
+      qt: {
+        data: {
+          story: {
+            comments: [
+              { author: { id: 901, slug: "alice", name: "Commenter Alice", email: "c1@example.org" } },
+              { author: { id: 902, slug: "bob", name: "Commenter Bob", email: "c2@example.org" } },
+            ],
+          },
+        },
+      },
+    })}</script>`;
+    const ldAuthors = [
+      {
+        "@type": "Person",
+        "@id": "#alice",
+        name: "Alice Reporter",
+        url: "/journalists/alice",
+        email: "alice@example.org",
+      },
+      {
+        "@type": "Person",
+        name: "Alice Reporter",
+        url: "/journalists/alice",
+        jobTitle: "Senior Reporter",
+      },
+      { "@type": "Person", "@id": "#bob", name: "Bob Writer", url: "/journalists/bob" },
+    ];
+    const result = parseHtml({
+      html:
+        cmsHtml +
+        article(ldAuthors) +
+        `<div class="byline"><a href="/journalists/alice">Alice Reporter</a> and <a href="/journalists/bob">Bob Writer</a></div>`,
+      pageUrl: page,
+    });
+    expect(result.authors).toHaveLength(2);
+    expect(result.authors.map(({ name }) => name)).toEqual(["Alice Reporter", "Bob Writer"]);
+    expect(result.authors[0]).toMatchObject({
+      name: "Alice Reporter",
+      email: "alice@example.org",
+      designation: "Senior Reporter",
+    });
+  });
 });

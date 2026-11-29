@@ -54,4 +54,27 @@ describe("Nuxt reviver limits", () => {
     expect(result.rawHydration).toBeDefined();
     expect(JSON.stringify(result.rawHydration)).toContain("Alice Map");
   });
+
+  test("bounds rawHydration on a depth-24 shared-array DAG Map key without exponential expansion", () => {
+    const graph: unknown[] = [{ author: 1, m: 2 }, { name: 28 }, ["Map", 3, 28]];
+    for (let i = 3; i <= 26; i++) graph.push([i + 1, i + 1]);
+    graph.push("x");
+    graph.push("Alice DAG");
+    graph[2] = ["Map", 3, 28];
+
+    const start = performance.now();
+    const result = parseHtml({
+      html: `<script id="__NUXT_DATA__">${JSON.stringify(graph)}</script>`,
+      pageUrl: "https://example.com/author/alice",
+      includeRawHydration: true,
+    });
+    const elapsedMs = performance.now() - start;
+    const serialized = JSON.stringify(result.rawHydration);
+
+    expect(result.author.name).toBe("Alice DAG");
+    expect(result.issues).toEqual([]);
+    expect(serialized).toContain("[Array]");
+    expect(serialized.length).toBeLessThan(10_000);
+    expect(elapsedMs).toBeLessThan(500);
+  });
 });
