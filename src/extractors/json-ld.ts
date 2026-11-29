@@ -859,6 +859,10 @@ function personCandidate(
   const identity = resolvedId ?? preferredUrl;
   const identityKind = resolvedId || preferredHasFragment ? "jsonld-id" : undefined;
   const allowPageUrl = scope === "profile" || (primary && isAuthorProfileUrl(context.pageUrl));
+  const idProfileFallback =
+    sharedUrls.length === 0 && idUrl && !hasUrlFragment(idUrl) && isProfileCandidateUrl(idUrl, context, allowPageUrl)
+      ? idUrl
+      : undefined;
   const profileIdentity =
     explicitUrl && isProfileCandidateUrl(explicitUrl, context, allowPageUrl)
       ? fallbackUrl &&
@@ -867,7 +871,7 @@ function personCandidate(
         comparableHttpUrl(fallbackUrl) === comparableHttpUrl(explicitUrl)
         ? fallbackUrl
         : explicitUrl
-      : fallbackUrl;
+      : (fallbackUrl ?? idProfileFallback);
   const claimedProfileIdentities = sharedUrls.length > 1 ? sharedUrls : undefined;
   return {
     profile,

@@ -198,13 +198,11 @@ function getPageScope(context: PageContext): PageScope {
         if (queryless) pageUrls.add(queryless);
       }
       if (unpaginatedPath !== parsed.pathname) {
-        if (hasUnpaginatedPath) {
+        const unpaginatedSameQuery = comparableHttpUrl(`${parsed.origin}${unpaginatedPath}${parsed.search}`);
+        if (unpaginatedSameQuery) pageUrls.add(unpaginatedSameQuery);
+        if (hasUnpaginatedPath && parsed.search) {
           const unpaginated = comparableHttpUrl(`${parsed.origin}${unpaginatedPath}`);
           if (unpaginated) pageUrls.add(unpaginated);
-        }
-        if (parsed.search) {
-          const unpaginatedWithQuery = comparableHttpUrl(`${parsed.origin}${unpaginatedPath}${parsed.search}`);
-          if (unpaginatedWithQuery) pageUrls.add(unpaginatedWithQuery);
         }
       }
     } catch {

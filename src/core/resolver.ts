@@ -231,17 +231,17 @@ export function identityIndex(candidates: AuthorCandidate[], pageUrl: string): I
       const explicit = explicitGraphProfiles.get(id);
       if (explicit?.size) return explicit.size === 1 ? explicit.values().next().value : undefined;
     }
-    if (id && /^https?:\/\//i.test(id) && !id.includes("#")) return id;
     return undefined;
   };
   unique.forEach((candidate, i) => {
     const id = cachedId(candidate);
-    if (id) {
-      const prior = exact.get(id);
-      if (prior !== undefined) join(i, prior);
-      else exact.set(id, i);
-    }
     const graph = candidate.identityKind === "jsonld-id";
+    if (id) {
+      const exactKey = graph ? `graph\0${id}` : `id\0${id}`;
+      const prior = exact.get(exactKey);
+      if (prior !== undefined) join(i, prior);
+      else exact.set(exactKey, i);
+    }
     const profile = graph ? graphProfileUrl(candidate, id) : id && /^https?:\/\//i.test(id) ? id : undefined;
     if (graph && id) {
       const explicitClaims = explicitGraphProfiles.get(id);

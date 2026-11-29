@@ -2273,5 +2273,77 @@ describe("confirmed authors array", () => {
     });
     expect(paginatedQueryNoMerge.author.name).toBe("Unknown Author");
     expect(paginatedQueryNoMerge.review).toHaveLength(2);
+
+    // Fragmentless non-profile HTTP @ids must not slug-bridge to CMS IDs or merge with hydration on non-profile URLs
+    const nonProfileIdCmsNoBridge = parseHtml({
+      pageUrl: "https://example.com/news/story-1",
+      html: `${ld({
+        "@context": "https://schema.org",
+        "@type": "NewsArticle",
+        url: "https://example.com/news/story-1",
+        author: {
+          "@type": "Person",
+          "@id": "https://example.com/news/story-1",
+          name: "Alice Doe",
+          url: "https://example.com/news/story-1",
+          email: "alice@example.org",
+        },
+      })}<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+        props: {
+          pageProps: {
+            article: { author: { name: "Alice Doe", id: 42, slug: "story-1", bio: "Wrong CMS merge" } },
+          },
+        },
+      })}</script>`,
+    });
+    expect(nonProfileIdCmsNoBridge.author.name).toBe("Unknown Author");
+    expect(nonProfileIdCmsNoBridge.review).toHaveLength(2);
+
+    const nonProfileIdPaginatedRootNoMerge = parseHtml({
+      pageUrl: "https://example.com/page/2?author=1",
+      html: `${ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "ProfilePage", mainEntity: { "@id": "https://example.com/page/2" } },
+          {
+            "@type": "Person",
+            "@id": "https://example.com/page/2",
+            name: "Alice Doe",
+            url: "https://example.com/page/2",
+            email: "alice@example.org",
+          },
+        ],
+      })}<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+        props: { pageProps: { author: { name: "Alice Doe", url: "https://example.com/page/2", bio: "Wrong merge" } } },
+      })}</script>`,
+    });
+    expect(nonProfileIdPaginatedRootNoMerge.author.name).toBe("Unknown Author");
+    expect(nonProfileIdPaginatedRootNoMerge.review).toHaveLength(2);
+
+    // Queryless paginated root ProfilePage (/page/2) reconciles with unpaginated homepage url (/)
+    const paginatedRootProfile = parseHtml({
+      pageUrl: "https://example.com/page/2",
+      html: `${ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "ProfilePage", mainEntity: { "@id": "#alice" } },
+          {
+            "@type": "Person",
+            "@id": "#alice",
+            name: "Alice Doe",
+            url: "https://example.com/",
+            email: "alice@example.org",
+          },
+        ],
+      })}<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+        props: { pageProps: { author: { name: "Alice Doe", url: "https://example.com/", bio: "Personal blog" } } },
+      })}</script>`,
+    });
+    expect(paginatedRootProfile.author).toMatchObject({
+      name: "Alice Doe",
+      email: "alice@example.org",
+      bio: "Personal blog",
+    });
+    expect(paginatedRootProfile.review).toEqual([]);
   });
 });
