@@ -1,4 +1,4 @@
-import { isIndividualProfileUrl, isPageScopeUrl, type PageContext } from "../core/context";
+import { isExactPageUrl, isIndividualProfileUrl, isPageScopeUrl, type PageContext } from "../core/context";
 import type { ArticleCandidate, AuthorCandidate, ExtractedData, ValueEvidence } from "../core/evidence";
 import { emptyExtraction } from "../core/evidence";
 import type { AuthorProfile } from "../types";
@@ -309,7 +309,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
   };
   const publisherMatchingArticlePaths = new Set<string>();
   const subordinateUpdatePersonKeys = new Set<string>();
-  let hasCurrentArticle = false;
+  let hasPageArticle = false;
   for (const entry of entities) {
     const entity = entry.value;
     const types = schemaTypes(entity["@type"]);
@@ -357,33 +357,39 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         }
       }
     }
-    if (
-      isArticleType(types) &&
-      !subordinateLiveBlogPaths.has(entry.path) &&
-      isCurrentArticle(
-        entity,
-        entry.path,
-        context,
-        rootArticleEntries.length === 1 && rootPaths.has(entry.path),
-        hasProfilePage,
-        publisherMatchingArticlePaths.has(entry.path),
-        resolveReferences,
-      )
-    ) {
-      hasCurrentArticle = true;
-      const articleId = text(entity["@id"]);
-      const groupIdentity = articleId
-        ? (resolveId(articleId, context, scriptPathOf(entry.path)) ?? articleId)
-        : (httpUrl(entity.url, context.baseUrl) ?? entry.path);
-      const group = `json-ld:${groupIdentity}`;
-      for (const linked of getLinked(entity.author, `${entry.path}.author`)) {
-        if (!isRelatedPerson(linked.value)) continue;
-        const key = entityKey(linked.value, linked.path, context);
-        primaryPersonKeys.add(key);
-        if (primaryPersonScopes.get(key) !== "profile") primaryPersonScopes.set(key, "byline");
-        const groups = primaryPersonGroups.get(key) ?? [];
-        if (!groups.includes(group)) groups.push(group);
-        primaryPersonGroups.set(key, groups);
+    if (isArticleType(types) && !subordinateLiveBlogPaths.has(entry.path)) {
+      if (
+        isCurrentArticle(
+          entity,
+          entry.path,
+          context,
+          rootArticleEntries.length === 1 && rootPaths.has(entry.path),
+          hasProfilePage,
+          publisherMatchingArticlePaths.has(entry.path),
+          resolveReferences,
+        )
+      ) {
+        hasPageArticle = true;
+        const articleId = text(entity["@id"]);
+        const groupIdentity = articleId
+          ? (resolveId(articleId, context, scriptPathOf(entry.path)) ?? articleId)
+          : (httpUrl(entity.url, context.baseUrl) ?? entry.path);
+        const group = `json-ld:${groupIdentity}`;
+        for (const linked of getLinked(entity.author, `${entry.path}.author`)) {
+          if (!isRelatedPerson(linked.value)) continue;
+          const key = entityKey(linked.value, linked.path, context);
+          primaryPersonKeys.add(key);
+          if (primaryPersonScopes.get(key) !== "profile") primaryPersonScopes.set(key, "byline");
+          const groups = primaryPersonGroups.get(key) ?? [];
+          if (!groups.includes(group)) groups.push(group);
+          primaryPersonGroups.set(key, groups);
+        }
+      } else if (
+        resolveArticleUrls(entity, entry.path, context, resolveReferences).urls.some((candidate) =>
+          isPageScopeUrl(candidate, context),
+        )
+      ) {
+        hasPageArticle = true;
       }
     }
   }
@@ -426,7 +432,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         return !!url && isIndividualProfileUrl(url, context, true);
       });
       const rootIdMatchesPage =
-        !hasCurrentArticle &&
+        !hasPageArticle &&
         !anyFragmentHasIndividualUrl &&
         fragments.some(
           (fragment) =>
@@ -446,9 +452,9 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           !isSubordinateUpdatePerson &&
           personIdentityKeys.size === 1 &&
           rootPaths.has(fragment.path) &&
-          (!fragmentUrl ||
-            isPageScopeUrl(fragmentUrl, context) ||
-            (!hasCurrentArticle && !anyFragmentHasIndividualUrl && personIdMatchesPage(fragment.value, context)));
+          (urlMatchesPage ||
+            (fragmentUrl ? isPageScopeUrl(fragmentUrl, context) : !anyFragmentHasIndividualUrl) ||
+            (!hasPageArticle && !anyFragmentHasIndividualUrl && personIdMatchesPage(fragment.value, context)));
         const pageBound =
           !isSubordinateUpdatePerson &&
           primaryPersonKeys.size === 0 &&
@@ -734,10 +740,10 @@ function isCurrentArticle(
   const { explicit, urls } = resolveArticleUrls(entity, path, context, resolveReferences);
   if (isAuthorProfileUrl(context.pageUrl)) {
     if (hasProfilePage || matchesPublisherOnProfile || !explicit) return false;
-    return urls.some((candidate) => isPageScopeUrl(candidate, context));
+    return urls.some((candidate) => isExactPageUrl(candidate, context));
   }
   if (urls.some((candidate) => isAuthorProfileUrl(candidate))) return false;
-  if (urls.some((candidate) => isPageScopeUrl(candidate, context))) return true;
+  if (urls.some((candidate) => isExactPageUrl(candidate, context))) return true;
   if (explicit) return false;
   return isRootArticle;
 }

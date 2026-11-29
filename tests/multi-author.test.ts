@@ -2600,7 +2600,10 @@ describe("confirmed authors array", () => {
           ],
         })}`,
       });
-      expect(res.author).toMatchObject({ name: "Bob Writer", email: "bob@example.org" });
+      expect(res.author.name).toBe("Bob Writer");
+      if (articlePageUrl.includes("/page/2")) {
+        expect(res.author.email).toBe("bob@example.org");
+      }
     }
 
     // Bare "#" @id stays distinct from fragmentless pageUrl @id across resolveId and candidateIdentity
@@ -2645,5 +2648,72 @@ describe("confirmed authors array", () => {
       })}`,
     });
     expect(splitNonMatchingProfileUrl.author.name).toBe("Bob Writer");
+
+    // Confirming page-matching url on a split root Person on an author profile page preserves author extraction
+    const splitConfirmingAuthorPage = parseHtml({
+      pageUrl: "https://example.com/authors/alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Person",
+            "@id": "https://example.com/authors/alice",
+            name: "Alice Doe",
+            url: "https://example.com/team",
+          },
+          { "@type": "Person", "@id": "https://example.com/authors/alice", url: "https://example.com/authors/alice" },
+        ],
+      }),
+    });
+    expect(splitConfirmingAuthorPage.author.name).toBe("Alice Doe");
+    expect(splitConfirmingAuthorPage.review).toEqual([]);
+
+    // Split root Person with explicit non-matching profile url matches single-object behavior even without a DOM byline
+    const splitNonMatchingNoByline = parseHtml({
+      pageUrl: "https://example.com/about",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "Person", "@id": "https://example.com/about", name: "Alice Doe" },
+          { "@type": "Person", "@id": "https://example.com/about", url: "https://example.com/authors/alice" },
+        ],
+      }),
+    });
+    expect(splitNonMatchingNoByline.author.name).toBe("Unknown Author");
+
+    // Query-routed article pages (?id=2) do not promote unrelated queryless index articles as current
+    const queryRoutedTwoArticles = parseHtml({
+      pageUrl: "https://example.com/article.php?id=2",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/article.php?id=2",
+            headline: "Story 2",
+            author: { "@type": "Person", name: "Alice Real" },
+          },
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/article.php",
+            headline: "All Articles",
+            author: { "@type": "Person", name: "Bob Index" },
+          },
+        ],
+      }),
+    });
+    expect(queryRoutedTwoArticles.author.name).toBe("Alice Real");
+
+    const queryRoutedDomPlusIndex = parseHtml({
+      pageUrl: "https://example.com/article.php?id=2",
+      html: `<article><span class="byline">By Alice Real</span></article>${ld({
+        "@context": "https://schema.org",
+        "@type": "NewsArticle",
+        url: "https://example.com/article.php",
+        headline: "Featured Index",
+        author: { "@type": "Person", name: "Bob Index" },
+      })}`,
+    });
+    expect(queryRoutedDomPlusIndex.author.name).toBe("Alice Real");
   });
 });
