@@ -210,10 +210,11 @@ function getPageScope(context: PageContext): PageScope {
   return scope;
 }
 
-export function isIndividualProfileUrl(url: string, context: PageContext): boolean {
+export function isIndividualProfileUrl(url: string, context: PageContext, allowPageUrl = false): boolean {
   const comparable = comparableHttpUrl(url);
   if (!comparable) return false;
   const { pageUrls, pageHosts } = getPageScope(context);
+  if (allowPageUrl && pageUrls.has(comparable)) return true;
   try {
     const parsed = new URL(comparable);
     const segments = parsed.pathname

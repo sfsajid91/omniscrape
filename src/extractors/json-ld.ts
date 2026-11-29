@@ -281,21 +281,21 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
   });
   const personIdentityKeys = new Set(personEntries.map((item) => entityKey(item.value, item.path, context)));
   const personUrlInfoCache = new Map<string, PersonUrlInfo>();
-  const personUrlInfoFor = (entity: Entity, path: string): PersonUrlInfo => {
+  const personUrlInfoFor = (entity: Entity, path: string, allowPageUrl = false): PersonUrlInfo => {
     const rawId = text(entity["@id"]);
     const id = rawId ? resolveId(rawId, context, scriptPathOf(path)) : undefined;
     if (!id) return { sharedUrls: [], hasAnyUrl: false };
-    const cached = personUrlInfoCache.get(id);
+    const cacheKey = `${id}\0${allowPageUrl ? 1 : 0}`;
+    const cached = personUrlInfoCache.get(cacheKey);
     if (cached) return cached;
     const urls = new Map<string, string>();
-    const requireIndividual = isFragmentlessIndividualId(id, context);
     let hasAnyUrl = false;
     for (const ref of references.get(id) ?? []) {
       if (!isRelatedPerson(ref.value)) continue;
       const url = httpUrl(ref.value.url, context.baseUrl);
       if (!url) continue;
       hasAnyUrl = true;
-      if (isProfileCandidateUrl(url, context, requireIndividual)) {
+      if (isProfileCandidateUrl(url, context, allowPageUrl)) {
         const key = comparableHttpUrl(url) ?? url;
         const existing = urls.get(key);
         if (!existing || (hasUrlFragment(existing) && (!hasUrlFragment(url) || url < existing))) {
@@ -304,7 +304,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
       }
     }
     const info: PersonUrlInfo = { sharedUrls: [...urls.values()], hasAnyUrl };
-    personUrlInfoCache.set(id, info);
+    personUrlInfoCache.set(cacheKey, info);
     return info;
   };
   const publisherMatchingArticlePaths = new Set<string>();
@@ -415,6 +415,9 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         expandedPersonIds.add(id);
       }
       const fragments = id ? resolveReferences(id) : [entry];
+      const anyFragmentMatchesPage = fragments.some(
+        (fragment) => isRelatedPerson(fragment.value) && personMatchesPage(fragment.value, context),
+      );
       for (const fragment of fragments) {
         if (!isRelatedPerson(fragment.value) || emitted.has(fragment.path)) continue;
         const key = entityKey(fragment.value, fragment.path, context);
@@ -430,7 +433,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           !isSubordinateUpdatePerson &&
           primaryPersonKeys.size === 0 &&
           !isAuthorProfileUrl(context.pageUrl) &&
-          personMatchesPage(fragment.value, context);
+          anyFragmentMatchesPage;
         const primary = primaryPersonKeys.has(key) || rootProfile || pageBound;
         const scope = primaryPersonScopes.get(key) ?? (pageBound ? "profile" : "page");
         const candidate = personCandidate(
@@ -440,7 +443,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           primary,
           scope,
           fragment.fieldPaths,
-          personUrlInfoFor(fragment.value, fragment.path),
+          personUrlInfoFor(fragment.value, fragment.path, scope === "profile"),
         );
         if (!candidate) continue;
         const groups = primaryPersonGroups.get(key);
@@ -460,7 +463,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           true,
           "profile",
           linked.fieldPaths,
-          personUrlInfoFor(linked.value, linked.path),
+          personUrlInfoFor(linked.value, linked.path, true),
         );
         if (!candidate) continue;
         emitted.add(linked.path);
@@ -765,12 +768,8 @@ function hasUrlFragment(url: string): boolean {
   }
 }
 
-function isFragmentlessIndividualId(id: string | undefined, context: PageContext): boolean {
-  return !!id && /^https?:\/\//i.test(id) && !hasUrlFragment(id) && isIndividualProfileUrl(id, context);
-}
-
-function isProfileCandidateUrl(url: string, context: PageContext, requireIndividual = false): boolean {
-  return (!requireIndividual && !hasUrlFragment(url)) || isIndividualProfileUrl(url, context);
+function isProfileCandidateUrl(url: string, context: PageContext, allowPageUrl = false): boolean {
+  return isIndividualProfileUrl(url, context, allowPageUrl);
 }
 
 function personCandidate(
@@ -855,9 +854,9 @@ function personCandidate(
   const preferredHasFragment = !!preferredUrl && hasUrlFragment(preferredUrl);
   const identity = resolvedId ?? preferredUrl;
   const identityKind = resolvedId || preferredHasFragment ? "jsonld-id" : undefined;
-  const requireIndividual = isFragmentlessIndividualId(idUrl, context);
+  const allowPageUrl = scope === "profile";
   const profileIdentity =
-    explicitUrl && isProfileCandidateUrl(explicitUrl, context, requireIndividual)
+    explicitUrl && isProfileCandidateUrl(explicitUrl, context, allowPageUrl)
       ? fallbackUrl &&
         hasUrlFragment(explicitUrl) &&
         !hasUrlFragment(fallbackUrl) &&

@@ -971,12 +971,14 @@ function resolveAuthors(
   );
   const hasConflictingExactIdentity = (members: AuthorCandidate[]): boolean => {
     const seenIds = new Set<string>();
+    const seenNamedIds = new Set<string>();
     const seenCms = new Set<string>();
     for (const member of members) {
       const id = candidateIdentity(member);
       if (id) {
         if (seenIds.has(id)) return true;
         seenIds.add(id);
+        if (member.profile.name) seenNamedIds.add(`${id}\0${normalizeName(member.profile.name)}`);
       }
       const cms = matches.cmsId(member);
       if (cms) {
@@ -1003,12 +1005,15 @@ function resolveAuthors(
           }
         }
       }
-      if (member.identityKind === "jsonld-id" && !hasIndividualClaimedUrl && id && /^https?:\/\//i.test(id)) {
+      if (member.identityKind === "jsonld-id" && id && /^https?:\/\//i.test(id)) {
         const base = comparableHttpUrl(id);
         if (base && name && isIndividualProfileUrl(base, context)) {
           const claimKey = `${base}\0${name}`;
-          if (seenProfileClaims.has(claimKey)) return true;
-          seenProfileClaims.add(claimKey);
+          if (base !== id && seenNamedIds.has(claimKey)) return true;
+          if (!hasIndividualClaimedUrl) {
+            if (seenProfileClaims.has(claimKey)) return true;
+            seenProfileClaims.add(claimKey);
+          }
         }
       }
       const slug = slugOf(member);

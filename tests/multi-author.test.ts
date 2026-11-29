@@ -1854,5 +1854,133 @@ describe("confirmed authors array", () => {
       email: "alex@example.org",
     });
     expect(opaqueIdIndividualUrlOverride.review).toEqual([]);
+
+    // ProfilePage and paginated ProfilePage with opaque @id + url === pageUrl reconcile across sources
+    for (const [pageUrl, id, profileUrl] of [
+      ["https://example.com/columnists/alex", "https://example.com/entities/42", "https://example.com/columnists/alex"],
+      ["https://example.com/?author=42", "https://example.com/entities/42", "https://example.com/?author=42"],
+      ["https://alexsmith.com/", "https://alexsmith.com/entities/me", "https://alexsmith.com/"],
+      [
+        "https://example.com/columnists/alex?page=2",
+        "https://example.com/entities/42",
+        "https://example.com/columnists/alex",
+      ],
+    ] as const) {
+      const profileRes = parseHtml({
+        pageUrl,
+        html: `${ld({
+          "@type": "ProfilePage",
+          mainEntity: { "@type": "Person", "@id": id, name: "Alex Smith", url: profileUrl, email: "alex@example.org" },
+        })}<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+          props: { pageProps: { author: { name: "Alex Smith", url: profileUrl, bio: "Senior Columnist" } } },
+        })}</script>`,
+      });
+      expect(profileRes.author).toMatchObject({
+        name: "Alex Smith",
+        email: "alex@example.org",
+        bio: "Senior Columnist",
+      });
+      expect(profileRes.authors).toHaveLength(1);
+      expect(profileRes.review).toEqual([]);
+    }
+
+    // Fragmentless @id + explicit individual url vs fragment @id on the same base rejects co-author promotion in either order
+    const baseAndFragmentPair = [
+      {
+        "@type": "Person",
+        "@id": "https://example.com/authors/alex",
+        name: "Alex Smith",
+        url: "https://example.com/profiles/alex-1",
+        email: "a1@example.org",
+      },
+      {
+        "@type": "Person",
+        "@id": "https://example.com/authors/alex#a2",
+        name: "Alex Smith",
+        url: "https://example.com/team",
+        email: "a2@example.org",
+      },
+    ];
+    for (const ordered of [baseAndFragmentPair, [...baseAndFragmentPair].reverse()]) {
+      const res = parseHtml({
+        pageUrl: "https://example.com/news/story-1",
+        html: ld({ "@type": "NewsArticle", url: "https://example.com/news/story-1", author: ordered }),
+      });
+      expect(res.authors).toEqual([]);
+    }
+
+    const swappedExplicitOnFragment = parseHtml({
+      pageUrl: "https://example.com/news/story-1",
+      html: ld({
+        "@type": "NewsArticle",
+        url: "https://example.com/news/story-1",
+        author: [
+          {
+            "@type": "Person",
+            "@id": "https://example.com/authors/alex#a1",
+            name: "Alex Smith",
+            url: "https://example.com/profiles/alex-1",
+            email: "a1@example.org",
+          },
+          {
+            "@type": "Person",
+            "@id": "https://example.com/authors/alex",
+            name: "Alex Smith",
+            url: "https://example.com/team",
+            email: "a2@example.org",
+          },
+        ],
+      }),
+    });
+    expect(swappedExplicitOnFragment.authors).toEqual([]);
+
+    const distinctExplicitOnSharedFragmentBase = parseHtml({
+      pageUrl: "https://example.com/news/story-1",
+      html: ld({
+        "@type": "NewsArticle",
+        url: "https://example.com/news/story-1",
+        author: [
+          {
+            "@type": "Person",
+            "@id": "https://example.com/authors/alex#a1",
+            name: "Alex Smith",
+            url: "https://example.com/profiles/alex-1",
+            email: "a1@example.org",
+          },
+          {
+            "@type": "Person",
+            "@id": "https://example.com/authors/alex#a2",
+            name: "Alex Smith",
+            url: "https://example.com/profiles/alex-2",
+            email: "a2@example.org",
+          },
+        ],
+      }),
+    });
+    expect(distinctExplicitOnSharedFragmentBase.authors.map(({ email }) => email)).toEqual([
+      "a1@example.org",
+      "a2@example.org",
+    ]);
+
+    // Split fragment @id (and blank node) combining /team and /authors/alex does not trigger hasConflictedGraph
+    for (const splitId of ["https://example.com/authors/alex#person", "_:alex"]) {
+      const splitRes = parseHtml({
+        pageUrl: "https://example.com/news/story-1",
+        html: ld({
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "NewsArticle",
+              url: "https://example.com/news/story-1",
+              author: { "@type": "Person", "@id": splitId, name: "Alex Smith", url: "https://example.com/team" },
+            },
+            { "@type": "Person", "@id": splitId, url: "https://example.com/authors/alex", email: "alex@example.org" },
+          ],
+        }),
+      });
+      expect(splitRes.author).toMatchObject({ name: "Alex Smith", email: "alex@example.org" });
+      expect(splitRes.authors).toHaveLength(1);
+      expect(splitRes.review.every(({ reason }) => reason === "conflicting_value")).toBe(true);
+    }
   });
 });
