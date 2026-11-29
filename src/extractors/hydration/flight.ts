@@ -413,23 +413,37 @@ export function parseFlightRecords(
   );
   const uniqueRecords = Array.from(recordsById.values());
   const referenced = new Set<string>();
+  const referenceCounts = new Map<string, number>();
+  const recordRefs = new Map<string, Set<string>>();
   let scanNodes = 0;
   let scanOverflow = false;
-  const scan: unknown[] = uniqueRecords.filter((record) => !record.isText).map((record) => record.value);
-  const enqueue = (value: unknown) => {
-    if (scanNodes + scan.length < context.limits.maxDecodeNodes) scan.push(value);
+  const scan = uniqueRecords
+    .filter((record) => !record.isText)
+    .map((record) => ({ value: record.value, id: record.id }));
+  const enqueue = (value: unknown, id: string) => {
+    if (scanNodes + scan.length < context.limits.maxDecodeNodes) scan.push({ value, id });
     else scanOverflow = true;
   };
   while (scan.length && scanNodes < context.limits.maxDecodeNodes) {
     scanNodes++;
-    const value = scan.pop();
+    const { value, id } = scan.pop()!;
     if (typeof value === "string") {
       const ref = /^\$[L@]?([0-9a-f]+)$/i.exec(value);
-      if (ref) referenced.add(ref[1]!.toLowerCase());
+      if (ref) {
+        const target = ref[1]!.toLowerCase();
+        referenced.add(target);
+        referenceCounts.set(target, (referenceCounts.get(target) ?? 0) + 1);
+        let refs = recordRefs.get(id);
+        if (!refs) {
+          refs = new Set();
+          recordRefs.set(id, refs);
+        }
+        refs.add(target);
+      }
     } else if (Array.isArray(value)) {
-      for (const child of value) enqueue(child);
+      for (const child of value) enqueue(child, id);
     } else if (isRecord(value)) {
-      for (const child of Object.values(value)) enqueue(child);
+      for (const child of Object.values(value)) enqueue(child, id);
     }
   }
   if (scan.length || scanOverflow) {
@@ -440,15 +454,13 @@ export function parseFlightRecords(
   const memo = new Map<string, { value: unknown; height: number }>();
   const contextualMemo = new Map<
     string,
-    {
-      value: unknown;
-      height: number;
-      ancestors: Map<string, unknown>;
-      dependencies: Set<string>;
-    }
+    { value: unknown; height: number; frontier: Map<string, unknown>; dependencies: Set<string> }
   >();
-  let contextualEntries = 0;
   const partial = new Map<string, Map<number, unknown>>();
+  const contextualPartial = new Map<
+    string,
+    Map<number, { value: unknown; frontier: Map<string, unknown>; dependencies: Set<string> }>
+  >();
   let depthTruncations = 0;
   let peakDepth = 0;
   let incomplete = 0;
@@ -470,33 +482,62 @@ export function parseFlightRecords(
       dependencies[dependencies.length - 1]?.add(normalizedId);
       return active.get(normalizedId);
     }
-    const contextual = contextualMemo.get(normalizedId);
-    let contextMatches =
-      !!contextual &&
-      depth + contextual.height <= context.limits.maxDecodeDepth &&
-      contextual.ancestors.size === resolving.size;
-    if (contextual && contextMatches) {
-      for (const [ancestor, value] of contextual.ancestors) {
+    // The graph walk stops at active records, whose identity affects the result.
+    // An incomplete reference scan cannot establish a safe cache key.
+    const shared = (referenceCounts.get(normalizedId) ?? 0) > 1;
+    const frontier = (): Map<string, unknown> | undefined => {
+      if (scan.length || scanOverflow) return undefined;
+      const found = new Map<string, unknown>();
+      const seen = new Set<string>();
+      const pending = [normalizedId];
+      while (pending.length) {
         if (exhausted()) return undefined;
         nodes++;
-        if (!resolving.has(ancestor) || active.get(ancestor) !== value) {
-          contextMatches = false;
-          break;
+        const current = pending.pop()!;
+        if (resolving.has(current)) {
+          found.set(current, active.get(current));
+          continue;
         }
+        if (seen.has(current)) continue;
+        seen.add(current);
+        for (const ref of recordRefs.get(current) ?? []) pending.push(ref);
       }
-    }
-    if (contextual && contextMatches) {
+      return found;
+    };
+    const currentFrontier = shared ? frontier() : undefined;
+    const contextual = contextualMemo.get(normalizedId);
+    if (
+      contextual &&
+      currentFrontier &&
+      depth + contextual.height <= context.limits.maxDecodeDepth &&
+      contextual.frontier.size === currentFrontier.size &&
+      [...currentFrontier].every(([id, value]) => contextual.frontier.has(id) && contextual.frontier.get(id) === value)
+    ) {
       peakDepth = Math.max(peakDepth, depth + contextual.height);
       for (const dependency of contextual.dependencies) dependencies[dependencies.length - 1]?.add(dependency);
       return contextual.value;
     }
-    const partialAtDepth = partial.get(normalizedId);
+    const truncated = contextualPartial.get(normalizedId)?.get(depth);
+    if (
+      truncated &&
+      currentFrontier &&
+      truncated.frontier.size === currentFrontier.size &&
+      [...currentFrontier].every(([id, value]) => truncated.frontier.has(id) && truncated.frontier.get(id) === value)
+    ) {
+      depthTruncations++;
+      peakDepth = Math.max(peakDepth, context.limits.maxDecodeDepth + 1);
+      for (const dependency of truncated.dependencies) dependencies[dependencies.length - 1]?.add(dependency);
+      return truncated.value;
+    }
+    // Context-free memoization is safe only for records without outgoing references.
+    const leaf = !recordRefs.has(normalizedId) && !scan.length && !scanOverflow;
+    const partialAtDepth = leaf ? partial.get(normalizedId) : undefined;
     if (partialAtDepth?.has(depth)) {
       depthTruncations++;
       peakDepth = Math.max(peakDepth, context.limits.maxDecodeDepth + 1);
       return partialAtDepth.get(depth);
     }
-    const cached = memo.get(normalizedId);
+    const cached = leaf ? memo.get(normalizedId) : undefined;
     if (cached && depth + cached.height <= context.limits.maxDecodeDepth) {
       peakDepth = Math.max(peakDepth, depth + cached.height);
       return cached.value;
@@ -513,23 +554,23 @@ export function parseFlightRecords(
       dependencies.pop();
       recordDependencies.delete(normalizedId);
       for (const dependency of recordDependencies) dependencies[dependencies.length - 1]?.add(dependency);
-      if (incomplete === previousIncomplete && depthTruncations === previousTruncations && recordDependencies.size) {
-        const previousSize = contextualMemo.get(normalizedId)?.ancestors.size ?? 0;
-        if (
-          contextualEntries - previousSize + resolving.size <= context.limits.maxDecodeNodes &&
-          nodes + resolving.size <= context.limits.maxDecodeNodes
-        ) {
-          nodes += resolving.size;
-          contextualMemo.set(normalizedId, {
-            value,
-            height,
-            ancestors: new Map([...resolving].map((ancestor) => [ancestor, active.get(ancestor)])),
-            dependencies: recordDependencies,
-          });
-          contextualEntries += resolving.size - previousSize;
-        }
+      if (currentFrontier && incomplete === previousIncomplete && depthTruncations === previousTruncations) {
+        contextualMemo.set(normalizedId, {
+          value,
+          height,
+          frontier: currentFrontier,
+          dependencies: recordDependencies,
+        });
       }
-      if (incomplete === previousIncomplete && recordDependencies.size === 0) {
+      if (currentFrontier && incomplete === previousIncomplete && depthTruncations !== previousTruncations) {
+        let entries = contextualPartial.get(normalizedId);
+        if (!entries) {
+          entries = new Map();
+          contextualPartial.set(normalizedId, entries);
+        }
+        entries.set(depth, { value, frontier: currentFrontier, dependencies: recordDependencies });
+      }
+      if (leaf && incomplete === previousIncomplete && recordDependencies.size === 0) {
         if (depthTruncations === previousTruncations) memo.set(normalizedId, { value, height });
         else {
           let entries = partial.get(normalizedId);
