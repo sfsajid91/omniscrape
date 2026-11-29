@@ -218,6 +218,11 @@ function identityIndex(
     }
     return value;
   };
+  const graphProfileUrl = (candidate: AuthorCandidate, id: string | undefined): string | undefined => {
+    if (candidate.profileIdentity) return comparableHttpUrl(candidate.profileIdentity);
+    if (id && /^https?:\/\//i.test(id) && !id.includes("#")) return id;
+    return undefined;
+  };
   unique.forEach((candidate, i) => {
     const id = cachedId(candidate);
     if (id) {
@@ -226,14 +231,13 @@ function identityIndex(
       else exact.set(id, i);
     }
     const graph = candidate.identityKind === "jsonld-id";
-    const profile = graph
-      ? candidate.profileIdentity && comparableHttpUrl(candidate.profileIdentity)
-      : id && /^https?:\/\//i.test(id)
-        ? id
-        : undefined;
+    const profile = graph ? graphProfileUrl(candidate, id) : id && /^https?:\/\//i.test(id) ? id : undefined;
     if (graph && id && profile) {
       addClaim(profileGraphs, profile, id);
       addClaim(graphProfiles, id, profile);
+    }
+    if (graph && id && /^https?:\/\//i.test(id) && !id.includes("#")) {
+      addClaim(profileGraphs, id, id);
     }
     if (profile) {
       let group = profiles.get(profile);
@@ -309,14 +313,19 @@ function identityIndex(
     else if (id && !cmsKey(candidate)) component.cms.add(id);
     const cms = cmsKey(candidate);
     if (cms) component.cms.add(canonicalCms(cms));
-    const profile = candidate.profileIdentity && comparableHttpUrl(candidate.profileIdentity);
+    const profile =
+      candidate.identityKind === "jsonld-id"
+        ? graphProfileUrl(candidate, id)
+        : candidate.profileIdentity && comparableHttpUrl(candidate.profileIdentity);
     if (profile) component.urls.add(profile);
   });
   const signature = (candidate: AuthorCandidate) =>
     JSON.stringify([
       cachedId(candidate),
       candidate.identityKind,
-      candidate.profileIdentity && comparableHttpUrl(candidate.profileIdentity),
+      candidate.identityKind === "jsonld-id"
+        ? graphProfileUrl(candidate, cachedId(candidate))
+        : candidate.profileIdentity && comparableHttpUrl(candidate.profileIdentity),
       cmsKey(candidate),
       slugOf(candidate),
     ]);
@@ -344,8 +353,8 @@ function identityIndex(
       )
         return false;
       if (component && component.urls.size > 1 && a.identityKind === "jsonld-id") {
-        const leftProfile = a.profileIdentity && comparableHttpUrl(a.profileIdentity);
-        const rightProfile = b.profileIdentity && comparableHttpUrl(b.profileIdentity);
+        const leftProfile = graphProfileUrl(a, left);
+        const rightProfile = graphProfileUrl(b, right);
         return leftProfile === rightProfile;
       }
       return true;
@@ -354,7 +363,7 @@ function identityIndex(
       const graph = a.identityKind === "jsonld-id" ? a : b;
       const graphId = graph === a ? left : right;
       const otherId = graph === a ? right : left;
-      const graphProfile = graph.profileIdentity && comparableHttpUrl(graph.profileIdentity);
+      const graphProfile = graphProfileUrl(graph, graphId);
       if (graphProfile && graphProfile === otherId) {
         return (
           (profileGraphs.get(graphProfile)?.size ?? 0) <= 1 &&

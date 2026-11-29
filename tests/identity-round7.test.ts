@@ -244,4 +244,108 @@ describe("identity component isolation", () => {
       .sort();
     expect(emails).toEqual(["one@example.org", "two@example.org"]);
   });
+
+  test("treats fragmentless JSON-LD @id as claiming its URL when contested by another @id", () => {
+    const page = "https://publisher.example/news/story";
+    const profileUrl = "https://publisher.example/authors/alice";
+
+    const hydrationContested = parseHtml({
+      pageUrl: page,
+      html: `
+        <script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+          props: {
+            pageProps: {
+              article: {
+                author: {
+                  name: "Alice Reporter",
+                  url: profileUrl,
+                  designation: "Chief Correspondent",
+                },
+              },
+            },
+          },
+        })}</script>
+        <script type="application/ld+json">${JSON.stringify({
+          "@context": "https://schema.org",
+          "@graph": [
+            { "@type": "Person", "@id": profileUrl, name: "Alice Reporter", email: "one@example.org" },
+            {
+              "@type": "NewsArticle",
+              url: page,
+              headline: "Story",
+              author: {
+                "@type": "Person",
+                "@id": "#alice2",
+                url: profileUrl,
+                name: "Alice Reporter",
+                email: "two@example.org",
+              },
+            },
+          ],
+        })}</script>
+      `,
+    });
+    expect(hydrationContested.author.name).toBe("Unknown Author");
+    expect(
+      hydrationContested.review.some((item) => item.author.email === "two@example.org" && item.author.designation),
+    ).toBe(false);
+
+    const domContested = parseHtml({
+      pageUrl: page,
+      html: `
+        <script type="application/ld+json">${JSON.stringify({
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "NewsArticle",
+              url: page,
+              headline: "Story",
+              author: { "@type": "Person", "@id": profileUrl, name: "Alice Reporter", email: "one@example.org" },
+            },
+            { "@type": "Person", "@id": "#alice2", url: profileUrl, name: "Alice Reporter", email: "two@example.org" },
+          ],
+        })}</script>
+        <div class="byline"><a href="${profileUrl}">Alice Reporter</a></div>
+      `,
+    });
+    expect(domContested.author.name).toBe("Unknown Author");
+    const alice2Review = domContested.review.find((item) => item.author.email === "two@example.org");
+    expect(alice2Review).toBeDefined();
+    expect(alice2Review!.provenance.some((item) => item.source === "dom-author")).toBe(false);
+  });
+
+  test("retains fragmentless JSON-LD @id match against hydration and DOM despite a slug-colliding commenter", () => {
+    const page = "https://publisher.example/news/story";
+    const profileUrl = "https://publisher.example/authors/alice";
+    const result = parseHtml({
+      pageUrl: page,
+      html: `
+        <script id="static-page">${JSON.stringify({
+          qt: {
+            data: {
+              story: {
+                authors: [{ id: 10, slug: "alice", name: "Alice Reporter", url: profileUrl }],
+                comments: [{ author: { id: 901, slug: "alice", name: "Commenter Alice" } }],
+              },
+            },
+          },
+        })}</script>
+        <script type="application/ld+json">${JSON.stringify({
+          "@context": "https://schema.org",
+          "@type": "NewsArticle",
+          url: page,
+          headline: "Story",
+          author: { "@type": "Person", "@id": profileUrl, name: "Alice Reporter", email: "alice@example.org" },
+        })}</script>
+        <div class="byline"><a href="${profileUrl}">Alice Reporter</a></div>
+      `,
+    });
+    expect(result.author).toMatchObject({
+      name: "Alice Reporter",
+      id: 10,
+      slug: "alice",
+      email: "alice@example.org",
+    });
+    expect(result.authors).toHaveLength(1);
+  });
 });
