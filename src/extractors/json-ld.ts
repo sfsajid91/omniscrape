@@ -96,6 +96,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
   const entities: IndexedEntity[] = [];
   const references = new Map<string, IndexedEntity[]>();
   const roleBearingObjects: IndexedEntity[] = [];
+  const liveBlogContainers: IndexedEntity[] = [];
   const rootPaths = new Set<string>();
   let nodeCount = 0;
 
@@ -162,6 +163,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
       if (obj.author !== undefined || obj.reviewedBy !== undefined || obj.editor !== undefined) {
         roleBearingObjects.push(entry);
       }
+      if (obj.liveBlogUpdate !== undefined) liveBlogContainers.push(entry);
       const keys = Object.keys(obj);
       for (let i = keys.length - 1; i >= 0; i--) {
         const key = keys[i]!;
@@ -265,28 +267,17 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
   const subordinateLiveBlogPaths = new Set<string>();
   const subordinateUpdateEntries: IndexedEntity[] = [];
   const directUpdatePrefixes: string[] = [];
-  const liveBlogContainers: IndexedEntity[] = [];
-  const seenLiveBlogContainerPaths = new Set<string>();
-  const addLiveBlogContainer = (item: IndexedEntity) => {
-    if (item.value.liveBlogUpdate === undefined || seenLiveBlogContainerPaths.has(item.path)) return;
-    seenLiveBlogContainerPaths.add(item.path);
-    liveBlogContainers.push(item);
-  };
   for (const entry of entities) {
     if (entry.inLiveBlogUpdate) {
       subordinateLiveBlogPaths.add(entry.path);
       subordinateUpdateEntries.push(entry);
     }
-    addLiveBlogContainer(entry);
   }
   for (const item of roleBearingObjects) {
     if (item.inLiveBlogUpdate) {
       subordinateLiveBlogPaths.add(item.path);
       subordinateUpdateEntries.push(item);
     }
-  }
-  for (const group of references.values()) {
-    for (const fragment of group) addLiveBlogContainer(fragment);
   }
   for (const container of liveBlogContainers) {
     const rawUpdates = Array.isArray(container.value.liveBlogUpdate)
@@ -434,7 +425,8 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
     const typesSet = new Set<string>();
     const orgNames: string[] = [];
     const personNames: Array<{ normalized: string; sourcePath: string }> = [];
-    const fallbackPersonNames: Array<{ normalized: string; sourcePath: string }> = [];
+    const pairPersonNames: Array<{ normalized: string; sourcePath: string }> = [];
+    const singlePartPersonNames: Array<{ normalized: string; sourcePath: string }> = [];
     let firstGiven: { value: string; sourcePath: string } | undefined;
     let firstFamily: { value: string; sourcePath: string } | undefined;
     for (const frag of rawFragments) {
@@ -459,16 +451,19 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
       if (!directPersonName && (given || family)) {
         const fragFull = personName([given, family].filter(Boolean).join(" "));
         if (fragFull) {
-          fallbackPersonNames.push({
+          const entryName = {
             normalized: normalizeLabel(fragFull),
             sourcePath: given
               ? (frag.fieldPaths?.givenName ?? `${frag.path}.givenName`)
               : (frag.fieldPaths?.familyName ?? `${frag.path}.familyName`),
-          });
+          };
+          if (given && family) pairPersonNames.push(entryName);
+          else singlePartPersonNames.push(entryName);
         }
       }
     }
     if (personNames.length === 0) {
+      personNames.push(...pairPersonNames);
       if (firstGiven && firstFamily) {
         const combined = personName(`${firstGiven.value} ${firstFamily.value}`);
         if (combined) {
@@ -477,8 +472,8 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
             sourcePath: firstGiven.sourcePath,
           });
         }
-      } else {
-        personNames.push(...fallbackPersonNames);
+      } else if (pairPersonNames.length === 0) {
+        personNames.push(...singlePartPersonNames);
       }
     }
     return { key: entityKey(linked.value, linked.path, context), types: typesSet, orgNames, personNames };
@@ -746,13 +741,10 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         if (!isRelatedPerson(fragment) || emitted.has(fragment.path)) continue;
         const key = entityKey(fragment.value, fragment.path, context);
         const isSubordinateUpdatePerson =
-          (subordinateLiveBlogPaths.has(fragment.path) &&
-            !primaryPersonKeys.has(key) &&
-            !webPageMainEntityKeys.has(key)) ||
-          (subordinateUpdatePersonKeys.has(key) &&
-            !primaryPersonKeys.has(key) &&
-            !webPageMainEntityKeys.has(key) &&
-            !(anyFragmentMatchesPage && isAuthorProfileUrl(context.pageUrl)));
+          (subordinateLiveBlogPaths.has(fragment.path) || subordinateUpdatePersonKeys.has(key)) &&
+          !primaryPersonKeys.has(key) &&
+          !webPageMainEntityKeys.has(key) &&
+          !(anyFragmentMatchesPage && isAuthorProfileUrl(context.pageUrl));
         const isPublisherMatchingPerson = publisherMatchingPersonKeys.has(key) && !primaryPersonKeys.has(key);
         const isNonAuthorRolePerson =
           (nonAuthorRolePersonKeys.has(key) && !primaryPersonKeys.has(key) && !webPageMainEntityKeys.has(key)) ||
@@ -1201,7 +1193,15 @@ function personCandidate(
   const synthesizedName = !directName ? personName([givenName, familyName].filter(Boolean).join(" ")) : undefined;
   const name = directName ?? synthesizedName;
   if (name) {
-    put("name", name, directName ? sourcePath("name", `${path}.name`) : sourcePath("givenName", `${path}.givenName`));
+    put(
+      "name",
+      name,
+      directName
+        ? sourcePath("name", `${path}.name`)
+        : givenName
+          ? sourcePath("givenName", `${path}.givenName`)
+          : sourcePath("familyName", `${path}.familyName`),
+    );
   }
   put("givenName", givenName, sourcePath("givenName", `${path}.givenName`));
   put("familyName", familyName, sourcePath("familyName", `${path}.familyName`));

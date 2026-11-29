@@ -4192,5 +4192,84 @@ describe("confirmed authors array", () => {
       }),
     });
     expect(splitOrgAsAuthor.author.name).toBe("Unknown Author");
+
+    // Same-fragment givenName+familyName pair is retained for publisher-match quarantine even when an earlier fragment has a short givenName
+    const splitPairRetainedPubMatch = parseHtml({
+      pageUrl: "https://example.com/authors/daily-news",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/authors/daily-news",
+            headline: "S1",
+            publisher: { "@type": "Organization", name: "Daily News" },
+            author: { "@id": "#p" },
+          },
+          { "@type": "Person", "@id": "#p", givenName: "A" },
+          { "@id": "#p", givenName: "Daily", familyName: "News" },
+        ],
+      }),
+    });
+    expect(splitPairRetainedPubMatch.author.name).toBe("Unknown Author");
+    expect(splitPairRetainedPubMatch.issues[0]?.sourcePath).toBe("script[0].@graph[2].givenName");
+
+    // Author profile root fragment + split name defined inside liveBlogUpdate resolves cleanly
+    const authorProfileNameInLiveBlog = parseHtml({
+      pageUrl: "https://example.com/authors/alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "Person", "@id": "#alice", url: "https://example.com/authors/alice" },
+          {
+            "@type": "LiveBlogPosting",
+            url: "https://example.com/live-1",
+            headline: "Live 1",
+            liveBlogUpdate: [
+              {
+                "@type": "BlogPosting",
+                headline: "U1",
+                author: { "@type": "Person", "@id": "#alice", name: "Alice Reporter" },
+              },
+            ],
+          },
+        ],
+      }),
+    });
+    expect(authorProfileNameInLiveBlog.author.name).toBe("Alice Reporter");
+    expect(authorProfileNameInLiveBlog.review).toEqual([]);
+
+    // Untyped liveBlogUpdate containers without @type or @id still mark linked updates subordinate
+    const untypedLiveBlogContainer = parseHtml({
+      pageUrl: "https://news.example/category/tech",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebPage",
+            url: "https://news.example/live-1",
+            mainEntity: { liveBlogUpdate: [{ "@id": "#u1" }] },
+          },
+          { "@type": "BlogPosting", "@id": "#u1", headline: "U1", author: { "@id": "#alice" } },
+          { "@type": "Person", "@id": "#alice", name: "Alice Updater", url: "https://news.example/category/tech" },
+        ],
+      }),
+    });
+    expect(untypedLiveBlogContainer.author.name).toBe("Unknown Author");
+
+    // familyName-only Person records author.name provenance at .familyName
+    const familyNameOnlyProvenance = parseHtml({
+      pageUrl: "https://example.com/authors/smith",
+      html: ld({
+        "@context": "https://schema.org",
+        "@type": "Person",
+        familyName: "Smith",
+        url: "https://example.com/authors/smith",
+      }),
+    });
+    expect(familyNameOnlyProvenance.author.name).toBe("Smith");
+    expect(familyNameOnlyProvenance.provenance.find(({ field }) => field === "author.name")?.sourcePath).toBe(
+      "script[0].familyName",
+    );
   });
 });
