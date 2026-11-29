@@ -3721,5 +3721,212 @@ describe("confirmed authors array", () => {
       }),
     });
     expect(subordinateProfilePage.author.name).toBe("Alice Real");
+
+    // Current split NewsArticle resolves author, co-authors, article, dates, and publisher across untyped @id fragments
+    const splitAuthorProfileArticle = parseHtml({
+      pageUrl: "https://example.com/authors/alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "NewsArticle", "@id": "#bio", headline: "About Alice" },
+          { "@id": "#bio", url: "https://example.com/authors/alice", author: { "@id": "#alice" } },
+          { "@type": "Person", "@id": "#alice", name: "Alice Real", url: "https://example.com/authors/alice" },
+        ],
+      }),
+    });
+    expect(splitAuthorProfileArticle.author.name).toBe("Alice Real");
+
+    const splitCurrentAuthor = parseHtml({
+      pageUrl: "https://example.com/story-1",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "NewsArticle", "@id": "#story", url: "https://example.com/story-1", headline: "Breaking" },
+          {
+            "@id": "#story",
+            author: { "@type": "Person", name: "Jane Reporter", url: "https://example.com/authors/jane" },
+          },
+        ],
+      }),
+    });
+    expect(splitCurrentAuthor.author.name).toBe("Jane Reporter");
+
+    const splitCurrentCoauthors = parseHtml({
+      pageUrl: "https://example.com/story-1",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            "@id": "#story",
+            url: "https://example.com/story-1",
+            headline: "Breaking",
+            author: { "@type": "Person", name: "Alice One", url: "https://example.com/authors/alice" },
+          },
+          { "@id": "#story", author: { "@type": "Person", name: "Bob Two", url: "https://example.com/authors/bob" } },
+        ],
+      }),
+    });
+    expect(splitCurrentCoauthors.authors.map(({ name }) => name)).toEqual(["Alice One", "Bob Two"]);
+
+    const splitCurrentArticleMetadata = parseHtml({
+      pageUrl: "https://example.com/story-1",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            "@id": "#story",
+            headline: "Breaking",
+            author: { "@type": "Person", name: "Jane Reporter" },
+          },
+          {
+            "@id": "#story",
+            url: "https://example.com/story-1",
+            datePublished: "2026-01-02T10:00:00Z",
+            publisher: { "@type": "Organization", name: "Daily News" },
+          },
+        ],
+      }),
+    });
+    expect(splitCurrentArticleMetadata.articles).toHaveLength(1);
+    expect(splitCurrentArticleMetadata.metadata.publishedTime).toBe("2026-01-02T10:00:00.000Z");
+    expect(splitCurrentArticleMetadata.editorial.publisher).toBe("Daily News");
+
+    const splitRootArticleNoUrl = parseHtml({
+      pageUrl: "https://example.com/story-1",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "NewsArticle", "@id": "#s", headline: "Breaking" },
+          { "@type": "NewsArticle", "@id": "#s", author: { "@type": "Person", name: "Jane Reporter" } },
+        ],
+      }),
+    });
+    expect(splitRootArticleNoUrl.author.name).toBe("Jane Reporter");
+
+    // Split subordinate ProfilePage and non-substantive ProfilePage stubs inside liveBlogUpdate never hijack or block authors
+    const splitSubordinateProfilePage = parseHtml({
+      pageUrl: "https://example.com/authors/alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "LiveBlogPosting",
+            url: "https://example.com/live-1",
+            headline: "Live",
+            liveBlogUpdate: [
+              { "@type": "BlogPosting", headline: "U1", mainEntityOfPage: { "@type": "ProfilePage", "@id": "#pp" } },
+            ],
+          },
+          { "@id": "#pp", mainEntity: { "@type": "Person", name: "Bob Live" } },
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/authors/alice",
+            headline: "Bio",
+            author: { "@type": "Person", name: "Alice Real", url: "https://example.com/authors/alice" },
+          },
+        ],
+      }),
+    });
+    expect(splitSubordinateProfilePage.author.name).toBe("Alice Real");
+
+    const nonSubstantiveSubordinateProfilePage = parseHtml({
+      pageUrl: "https://example.com/authors/alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "LiveBlogPosting",
+            url: "https://example.com/live-1",
+            headline: "Live",
+            liveBlogUpdate: [{ "@id": "#u1" }],
+          },
+          { "@type": "ProfilePage", "@id": "#u1" },
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/authors/alice",
+            headline: "Bio",
+            author: { "@type": "Person", name: "Alice Real", url: "https://example.com/authors/alice" },
+          },
+        ],
+      }),
+    });
+    expect(nonSubstantiveSubordinateProfilePage.author.name).toBe("Alice Real");
+
+    // Untyped and non-article subordinate liveBlogUpdate editor credits do not block /authors/<slug> profile pages
+    for (const graph of [
+      [
+        {
+          "@type": "LiveBlogPosting",
+          url: "https://example.com/live-1",
+          headline: "Live",
+          liveBlogUpdate: [{ "@id": "#u1" }],
+        },
+        { "@id": "#u1", headline: "U1", editor: { "@id": "#bob" } },
+        { "@type": "Person", "@id": "#bob", name: "Bob Editor", url: "https://example.com/authors/bob" },
+      ],
+      [
+        {
+          "@type": "LiveBlogPosting",
+          url: "https://example.com/live-1",
+          headline: "Live",
+          liveBlogUpdate: [{ "@type": "CreativeWork", headline: "U1", editor: { "@id": "#bob" } }],
+        },
+        { "@type": "Person", "@id": "#bob", name: "Bob Editor", url: "https://example.com/authors/bob" },
+      ],
+    ]) {
+      const res = parseHtml({
+        pageUrl: "https://example.com/authors/bob",
+        html: ld({ "@context": "https://schema.org", "@graph": graph }),
+      });
+      expect(res.author.name).toBe("Bob Editor");
+    }
+
+    // String/untyped publisher-matching authors and multi-article publisher-matching authors stay consistently rejected
+    for (const author of ["Daily News", { name: "Daily News" }]) {
+      const res = parseHtml({
+        pageUrl: "https://example.com/authors/daily-news",
+        html: ld({
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "NewsArticle",
+              url: "https://example.com/authors/daily-news",
+              headline: "Bio",
+              publisher: { "@type": "Organization", name: "Daily News" },
+              author,
+            },
+          ],
+        }),
+      });
+      expect(res.author.name).toBe("Unknown Author");
+      expect(res.issues).toHaveLength(1);
+    }
+
+    const multiArticlePubMatch = parseHtml({
+      pageUrl: "https://example.com/authors/daily-news",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/authors/daily-news",
+            headline: "Profile",
+            author: { "@id": "#p" },
+          },
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/story-1",
+            headline: "S1",
+            publisher: { "@type": "Organization", name: "Daily News" },
+            author: { "@id": "#p" },
+          },
+          { "@type": "Person", "@id": "#p", name: "Daily News", url: "https://example.com/authors/daily-news" },
+        ],
+      }),
+    });
+    expect(multiArticlePubMatch.author.name).toBe("Unknown Author");
+    expect(multiArticlePubMatch.issues).toHaveLength(1);
   });
 });
