@@ -3149,5 +3149,135 @@ describe("confirmed authors array", () => {
       email: "alice@example.org",
     });
     expect(queryCollectiveWithHydrationSlug.review).toEqual([]);
+
+    // Nested and split non-current WebPage nodes never bypass isNonCurrentArticleAuthor or override DOM bylines
+    const nestedNonCurrentWebPage = parseHtml({
+      pageUrl: "https://news.example/articles/story-2",
+      html: `<article><span class="byline">By Real Author</span></article>${ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            url: "https://news.example/articles/story-1",
+            headline: "Related",
+            author: { "@id": "#alice" },
+            mainEntityOfPage: { "@type": "WebPage", "@id": "#related-page", mainEntity: { "@id": "#alice" } },
+          },
+          { "@type": "Person", "@id": "#alice", name: "Alice Related", url: "https://news.example/articles/story-2" },
+        ],
+      })}`,
+    });
+    expect(nestedNonCurrentWebPage.author.name).toBe("Real Author");
+
+    const splitNonCurrentWebPage = parseHtml({
+      pageUrl: "https://news.example/about",
+      html: `<article><span class="byline">By Real Author</span></article>${ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "WebPage", "@id": "_:other-page", url: "https://news.example/other-page" },
+          { "@type": "WebPage", "@id": "_:other-page", mainEntity: { "@id": "#alice" } },
+          {
+            "@type": "NewsArticle",
+            url: "https://news.example/story-1",
+            headline: "Related",
+            author: { "@id": "#alice" },
+          },
+          { "@type": "Person", "@id": "#alice", name: "Alice Other", url: "https://news.example/about" },
+        ],
+      })}`,
+    });
+    expect(splitNonCurrentWebPage.author.name).toBe("Real Author");
+
+    // WebPage/AboutPage mainEntity on /authors/<slug> resolves at profile scope despite co-authors or <meta name="author">
+    const authorUrlWebPageCoauthor = parseHtml({
+      pageUrl: "https://example.com/authors/alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "WebPage", url: "https://example.com/authors/alice", mainEntity: { "@id": "#alice" } },
+          {
+            "@type": "Person",
+            "@id": "#alice",
+            name: "Alice Real",
+            url: "https://example.com/authors/alice",
+            email: "alice@example.org",
+          },
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/story-1",
+            headline: "Story 1",
+            author: [{ "@id": "#alice" }, { "@id": "#bob" }],
+          },
+          { "@type": "Person", "@id": "#bob", name: "Bob Coauthor", url: "https://example.com/authors/bob" },
+        ],
+      }),
+    });
+    expect(authorUrlWebPageCoauthor.author).toMatchObject({ name: "Alice Real", email: "alice@example.org" });
+
+    const authorUrlAboutPageBeatsMeta = parseHtml({
+      pageUrl: "https://example.com/authors/alice",
+      html: `<meta name="author" content="Wrong Site Author">${ld({
+        "@context": "https://schema.org",
+        "@type": "AboutPage",
+        url: "https://example.com/authors/alice",
+        mainEntity: {
+          "@type": "Person",
+          name: "Alice Real",
+          url: "https://example.com/authors/alice",
+          email: "alice@example.org",
+        },
+      })}`,
+    });
+    expect(authorUrlAboutPageBeatsMeta.author).toMatchObject({ name: "Alice Real", email: "alice@example.org" });
+
+    // AboutPage at /about does not fabricate slug "about" and reconciles cleanly with hydration slug
+    const aboutPageWithHydrationSlug = parseHtml({
+      pageUrl: "https://example.com/about",
+      html: `${ld({
+        "@context": "https://schema.org",
+        "@type": "AboutPage",
+        url: "https://example.com/about",
+        mainEntity: {
+          "@type": "Person",
+          name: "Alice Real",
+          url: "https://example.com/about",
+          email: "alice@example.org",
+        },
+      })}${nextPayload({
+        author: { id: 42, name: "Alice Real", slug: "alice-real", url: "https://example.com/about" },
+      })}`,
+    });
+    expect(aboutPageWithHydrationSlug.author).toMatchObject({
+      name: "Alice Real",
+      id: 42,
+      slug: "alice-real",
+      email: "alice@example.org",
+    });
+    expect(aboutPageWithHydrationSlug.review).toEqual([]);
+
+    // AboutPage mainEntity who also authored a listed liveBlogUpdate still resolves cleanly
+    const aboutPageWithLiveBlogUpdate = parseHtml({
+      pageUrl: "https://example.com/about",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "AboutPage", url: "https://example.com/about", mainEntity: { "@id": "#alice" } },
+          {
+            "@type": "Person",
+            "@id": "#alice",
+            name: "Alice Real",
+            url: "https://example.com/about",
+            email: "alice@example.org",
+          },
+          {
+            "@type": "LiveBlogPosting",
+            url: "https://example.com/live-1",
+            headline: "Live Event",
+            liveBlogUpdate: [{ "@type": "BlogPosting", headline: "Update 1", author: { "@id": "#alice" } }],
+          },
+        ],
+      }),
+    });
+    expect(aboutPageWithLiveBlogUpdate.author).toMatchObject({ name: "Alice Real", email: "alice@example.org" });
   });
 });

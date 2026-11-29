@@ -228,8 +228,12 @@ describe("socialLink hardening", () => {
     expect(authorSlugFromUrl("https://example.com/authors/staff")).toBe("staff");
     expect(authorSlugFromUrl("https://example.com/authors?id=42")).toBeUndefined();
     expect(authorSlugFromUrl("https://example.com/en/authors?id=42")).toBeUndefined();
+    expect(authorSlugFromUrl("https://example.com/newsroom?id=42")).toBeUndefined();
+    expect(authorSlugFromUrl("https://example.com/writer?id=42")).toBeUndefined();
+    expect(authorSlugFromUrl("https://example.com/about")).toBeUndefined();
     expect(authorSlugFromUrl("https://example.com/profile.php?id=2")).toBeUndefined();
     expect(authorSlugFromUrl("https://example.com/index.php?author=alice")).toBeUndefined();
+    expect(authorSlugFromUrl("https://example.com/index.html?author=alice")).toBeUndefined();
   });
 
   test("normalizes localized LinkedIn and /about paths on Substack and Medium", () => {

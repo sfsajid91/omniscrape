@@ -313,6 +313,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
   const listedArticleAuthorKeys = new Set<string>();
   const profileRootPaths = new Set<string>(rootPaths);
   const webPageMainEntityKeys = new Set<string>();
+  const seenWebPageIds = new Set<string>();
   let hasCurrentArticle = false;
   for (const entry of entities) {
     const entity = entry.value;
@@ -326,14 +327,41 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         }
       }
     }
-    if (isProfileWebPageType(types) && !subordinateLiveBlogPaths.has(entry.path)) {
-      const webPageUrl = httpUrl(entity.url, context.baseUrl) ?? httpIdUrl(entity["@id"], context.baseUrl);
-      const currentWebPage = webPageUrl ? isPageScopeUrl(webPageUrl, context) : rootPaths.has(entry.path);
-      if (currentWebPage) {
-        for (const linked of getLinked(entity.mainEntity, `${entry.path}.mainEntity`)) {
-          if (isRelatedPerson(linked.value)) {
-            profileRootPaths.add(linked.path);
-            webPageMainEntityKeys.add(entityKey(linked.value, linked.path, context));
+    if (isProfileWebPageType(types) && rootPaths.has(entry.path) && !subordinateLiveBlogPaths.has(entry.path)) {
+      const rawWebPageId = text(entity["@id"]);
+      const resolvedWebPageId = rawWebPageId ? resolveId(rawWebPageId, context, scriptPathOf(entry.path)) : undefined;
+      if (!resolvedWebPageId || !seenWebPageIds.has(resolvedWebPageId)) {
+        if (resolvedWebPageId) seenWebPageIds.add(resolvedWebPageId);
+        const webPageFragments = resolvedWebPageId ? resolveReferences(resolvedWebPageId) : [entry];
+        const hasDisqualifiedWebPageType = webPageFragments.some((fragment) => {
+          const fragTypes = schemaTypes(fragment.value["@type"]);
+          return fragTypes.has("ProfilePage") || fragTypes.has("CollectionPage") || fragTypes.has("SearchResultsPage");
+        });
+        if (!hasDisqualifiedWebPageType) {
+          const explicitWebPageUrls: string[] = [];
+          const webPageIdUrls: string[] = [];
+          for (const fragment of webPageFragments) {
+            const fragUrl = httpUrl(fragment.value.url, context.baseUrl);
+            if (fragUrl) explicitWebPageUrls.push(fragUrl);
+            const fragIdUrl = httpIdUrl(fragment.value["@id"], context.baseUrl);
+            if (fragIdUrl) webPageIdUrls.push(fragIdUrl);
+          }
+          const currentWebPage =
+            explicitWebPageUrls.length > 0
+              ? explicitWebPageUrls.some((url) => isPageScopeUrl(url, context))
+              : webPageIdUrls.length > 0
+                ? webPageIdUrls.some((url) => isPageScopeUrl(url, context))
+                : true;
+          if (currentWebPage) {
+            for (const fragment of webPageFragments) {
+              if (!rootPaths.has(fragment.path) || subordinateLiveBlogPaths.has(fragment.path)) continue;
+              for (const linked of getLinked(fragment.value.mainEntity, `${fragment.path}.mainEntity`)) {
+                if (isRelatedPerson(linked.value)) {
+                  profileRootPaths.add(linked.path);
+                  webPageMainEntityKeys.add(entityKey(linked.value, linked.path, context));
+                }
+              }
+            }
           }
         }
       }
@@ -474,7 +502,10 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         const key = entityKey(fragment.value, fragment.path, context);
         const isSubordinateUpdatePerson =
           subordinateLiveBlogPaths.has(fragment.path) ||
-          (subordinateUpdatePersonKeys.has(key) && !primaryPersonKeys.has(key));
+          (subordinateUpdatePersonKeys.has(key) &&
+            !primaryPersonKeys.has(key) &&
+            !webPageMainEntityKeys.has(key) &&
+            !anyFragmentMatchesPage);
         const isNonAuthorRolePerson =
           nonAuthorRolePersonKeys.has(key) && !primaryPersonKeys.has(key) && !webPageMainEntityKeys.has(key);
         const isNonCurrentArticleAuthor =
@@ -498,7 +529,6 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           !isNonAuthorRolePerson &&
           !isNonCurrentArticleAuthor &&
           primaryPersonKeys.size === 0 &&
-          !isAuthorProfileUrl(context.pageUrl) &&
           anyFragmentMatchesPage;
         const primary = primaryPersonKeys.has(key) || rootProfile || pageBound;
         const scope = primaryPersonScopes.get(key) ?? (pageBound ? "profile" : "page");

@@ -114,21 +114,33 @@ function authorAboutSlug(url: URL): string | undefined {
 }
 
 const NON_AUTHOR_SLUG_SEGMENTS = new Set([
+  "about",
   "author",
   "authors",
+  "bio",
+  "by",
+  "columnist",
+  "columnists",
+  "contact",
+  "contributor",
+  "contributors",
+  "directory",
+  "editor",
+  "editorial",
+  "editors",
+  "journalist",
+  "journalists",
+  "masthead",
+  "newsroom",
+  "people",
   "profile",
   "profiles",
-  "team",
-  "staff",
-  "people",
-  "writers",
-  "contributors",
-  "editors",
-  "editorial",
+  "reporter",
   "reporters",
-  "journalists",
-  "directory",
-  "masthead",
+  "staff",
+  "team",
+  "writer",
+  "writers",
 ]);
 
 export function authorSlugFromUrl(value: string): string | undefined {
@@ -140,7 +152,7 @@ export function authorSlugFromUrl(value: string): string | undefined {
   const last = segments.at(-1);
   if (!last) return undefined;
   const lower = last.toLowerCase();
-  if (/\.(?:php|asp|aspx|jsp|cgi|cfm)$/i.test(lower)) return undefined;
+  if (/\.(?:php|asp|aspx|jsp|cgi|cfm|html?|shtml)$/i.test(lower)) return undefined;
   if (NON_AUTHOR_SLUG_SEGMENTS.has(lower) && !isAuthorProfileUrl(value)) return undefined;
   return last;
 }
