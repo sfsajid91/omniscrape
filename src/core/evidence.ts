@@ -16,6 +16,8 @@ export interface AuthorCandidate {
   identityKind?: "url" | "jsonld-id" | "cms-id";
   /** Explicit profile URL, independently of a JSON-LD graph identifier. */
   profileIdentity?: string;
+  /** Additional explicit profile URLs claimed across split JSON-LD nodes with the same @id. */
+  claimedProfileIdentities?: string[];
   primary: boolean;
   evidence: Partial<Record<keyof AuthorProfile, ValueEvidence>>;
   socialEvidence?: ValueEvidence[];

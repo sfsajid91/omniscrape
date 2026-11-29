@@ -258,10 +258,10 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
     return types.has("Person") || types.has("Author");
   });
   const personIdentityKeys = new Set(personEntries.map((item) => entityKey(item.value, item.path, context)));
-  const sharedExplicitUrlFor = (entity: Entity): string | undefined => {
+  const sharedExplicitUrlsFor = (entity: Entity): string[] => {
     const rawId = text(entity["@id"]);
     const id = rawId ? resolveId(rawId, context) : undefined;
-    if (!id) return undefined;
+    if (!id) return [];
     const urls = new Map<string, string>();
     for (const ref of references.get(id) ?? []) {
       const url = httpUrl(ref.value.url, context.baseUrl);
@@ -270,7 +270,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         if (!urls.has(key)) urls.set(key, url);
       }
     }
-    return urls.size === 1 ? urls.values().next().value : undefined;
+    return [...urls.values()];
   };
   const publisherMatchingArticlePaths = new Set<string>();
   const subordinateUpdatePersonKeys = new Set<string>();
@@ -383,7 +383,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           primary,
           scope,
           fragment.fieldPaths,
-          sharedExplicitUrlFor(fragment.value),
+          sharedExplicitUrlsFor(fragment.value),
         );
         if (!candidate) continue;
         const groups = primaryPersonGroups.get(key);
@@ -403,7 +403,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           true,
           "profile",
           linked.fieldPaths,
-          sharedExplicitUrlFor(linked.value),
+          sharedExplicitUrlsFor(linked.value),
         );
         if (!candidate) continue;
         emitted.add(linked.path);
@@ -431,7 +431,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
             true,
             "byline",
             linked.fieldPaths,
-            sharedExplicitUrlFor(linked.value),
+            sharedExplicitUrlsFor(linked.value),
           );
           if (!candidate) continue;
           const groups = primaryPersonGroups.get(entityKey(linked.value, linked.path, context));
@@ -607,7 +607,7 @@ function personCandidate(
   primary: boolean,
   scope: ValueEvidence["scope"],
   sourcePaths?: Record<string, string>,
-  fallbackUrl?: string,
+  sharedUrls: string[] = [],
 ): AuthorCandidate | undefined {
   const profile: Partial<AuthorProfile> = {};
   const evidence: AuthorCandidate["evidence"] = {};
@@ -670,17 +670,20 @@ function personCandidate(
     if (slug) put("slug", slug, sourcePath("url", `${path}.url`));
   }
   const idUrl = httpIdUrl(entity["@id"], context.baseUrl);
+  const fallbackUrl = sharedUrls.length === 1 ? sharedUrls[0] : undefined;
   const preferredUrl = explicitUrl ?? fallbackUrl;
   const hasUrlFragment = !!preferredUrl && new URL(preferredUrl).hash.length > 1;
   const identity = idUrl ?? preferredUrl;
   const identityKind = idUrl || hasUrlFragment ? "jsonld-id" : undefined;
   const profileIdentity =
     preferredUrl && (!hasUrlFragment || isAuthorProfileUrl(preferredUrl)) ? preferredUrl : undefined;
+  const claimedProfileIdentities = sharedUrls.length > 1 ? sharedUrls : undefined;
   return {
     profile,
     identity,
     ...(identityKind ? { identityKind } : {}),
     ...(profileIdentity ? { profileIdentity } : {}),
+    ...(claimedProfileIdentities ? { claimedProfileIdentities } : {}),
     primary,
     evidence,
     ...(socialEvidence.length ? { socialEvidence } : {}),

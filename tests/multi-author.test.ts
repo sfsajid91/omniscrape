@@ -470,5 +470,71 @@ describe("confirmed authors array", () => {
     });
     expect(fragmentlessAndFragment.author.name).toBe("Unknown Author");
     expect(fragmentlessAndFragment.authors).toEqual([]);
+
+    for (const comments of [
+      [
+        { author: { id: 42, name: "Alice Reporter", url: "/authors/alice" } },
+        { author: { id: 42, name: "Alice Reporter", url: "/authors/alice-other" } },
+      ],
+      [
+        { author: { id: 42, name: "Alice Reporter", url: "/authors/alice" } },
+        { author: { id: 99, name: "Commenter Two", url: "/authors/alice" } },
+      ],
+    ]) {
+      const cmsCollision = parseHtml({
+        pageUrl,
+        html: cms({
+          authors: [
+            { id: 42, name: "Alice Reporter", bio: "CMS Bio" },
+            { name: "Alice Reporter", url: "/authors/alice", jobTitle: "Senior Reporter" },
+          ],
+          comments,
+        }),
+      });
+      expect(cmsCollision.author.name).toBe("Unknown Author");
+      expect(cmsCollision.authors).toEqual([]);
+    }
+
+    const splitMultiUrlGraph = parseHtml({
+      pageUrl,
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            url: pageUrl,
+            author: [
+              { "@id": "#alice" },
+              { "@type": "Person", name: "Alice Reporter", url: "/authors/alice", jobTitle: "Senior Reporter" },
+            ],
+          },
+          { "@type": "Person", "@id": "#alice", name: "Alice Reporter", email: "one@example.org" },
+          { "@type": "Person", "@id": "#alice", url: "/authors/alice" },
+          { "@type": "Person", "@id": "#alice", url: "/authors/alice-2" },
+        ],
+      }),
+    });
+    expect(splitMultiUrlGraph.author.name).toBe("Unknown Author");
+    expect(splitMultiUrlGraph.authors).toEqual([]);
+
+    const fragmentAuthorProfile = parseHtml({
+      pageUrl,
+      html: ld({
+        "@type": "NewsArticle",
+        url: pageUrl,
+        author: [
+          {
+            "@type": "Person",
+            "@id": "#alice",
+            name: "Alice Reporter",
+            url: "/authors/alice",
+            email: "one@example.org",
+          },
+          { "@type": "Person", name: "Alice Reporter", url: "/authors/alice#bio", jobTitle: "Senior Reporter" },
+        ],
+      }),
+    });
+    expect(fragmentAuthorProfile.author.name).toBe("Unknown Author");
+    expect(fragmentAuthorProfile.authors).toEqual([]);
   });
 });

@@ -12,7 +12,7 @@ import {
   type ReviewAuthor,
   type TechStack,
 } from "../types";
-import { comparableHttpUrl, foldLatinDiacritics } from "../values";
+import { comparableHttpUrl, foldLatinDiacritics, isAuthorProfileUrl } from "../values";
 import type { PageContext } from "./context";
 import type { AuthorCandidate, ExtractedData, ValueEvidence } from "./evidence";
 
@@ -160,7 +160,7 @@ function slugOf(candidate: AuthorCandidate): string | undefined {
 
 type IdentityMatcher = ((a: AuthorCandidate, b: AuthorCandidate) => boolean) & {
   cmsId: (candidate: AuthorCandidate) => string | undefined;
-  profileUrl: (candidate: AuthorCandidate) => string | undefined;
+  claimedUrls: (candidate: AuthorCandidate) => Set<string>;
 };
 
 // Build alias components once. A contested component keeps only exact identities:
@@ -224,8 +224,13 @@ function identityIndex(candidates: AuthorCandidate[], pageUrl: string): Identity
   for (const candidate of unique) {
     if (candidate.identityKind !== "jsonld-id") continue;
     const id = cachedId(candidate);
+    if (!id) continue;
     const explicit = candidate.profileIdentity && comparableHttpUrl(candidate.profileIdentity);
-    if (id && explicit) addClaim(explicitGraphProfiles, id, explicit);
+    if (explicit) addClaim(explicitGraphProfiles, id, explicit);
+    for (const claimed of candidate.claimedProfileIdentities ?? []) {
+      const normalized = comparableHttpUrl(claimed);
+      if (normalized) addClaim(explicitGraphProfiles, id, normalized);
+    }
   }
   const graphProfileUrl = (candidate: AuthorCandidate, id: string | undefined): string | undefined => {
     if (candidate.profileIdentity) return comparableHttpUrl(candidate.profileIdentity);
@@ -428,10 +433,27 @@ function identityIndex(candidates: AuthorCandidate[], pageUrl: string): Identity
       const cms = cmsKey(candidate);
       return cms ? canonicalCms(cms) : undefined;
     },
-    profileUrl: (candidate: AuthorCandidate): string | undefined =>
-      candidate.identityKind === "jsonld-id"
-        ? graphProfileUrl(candidate, cachedId(candidate))
-        : candidate.profileIdentity && comparableHttpUrl(candidate.profileIdentity),
+    claimedUrls: (candidate: AuthorCandidate): Set<string> => {
+      const urls = new Set<string>();
+      const id = cachedId(candidate);
+      if (candidate.identityKind === "jsonld-id") {
+        if (id) {
+          for (const url of explicitGraphProfiles.get(id) ?? []) urls.add(url);
+        }
+        const profile = graphProfileUrl(candidate, id);
+        if (profile) urls.add(profile);
+      } else {
+        if (candidate.profileIdentity) {
+          const profile = comparableHttpUrl(candidate.profileIdentity);
+          if (profile) urls.add(profile);
+        }
+        const cms = cmsKey(candidate);
+        if (cms) {
+          for (const url of cmsProfiles.get(canonicalCms(cms)) ?? []) urls.add(url);
+        }
+      }
+      return urls;
+    },
   });
 }
 
@@ -932,10 +954,18 @@ function resolveAuthors(
         seenCms.add(cms);
       }
     }
+    const seenProfileClaims = new Set<string>();
     for (const member of members) {
       const id = candidateIdentity(member);
-      const profile = matches.profileUrl(member);
-      if (profile && profile !== id && seenIds.has(profile)) return true;
+      const name = member.profile.name ? normalizeName(member.profile.name) : undefined;
+      for (const url of matches.claimedUrls(member)) {
+        if (url !== id && seenIds.has(url)) return true;
+        if (name && isAuthorProfileUrl(url)) {
+          const claimKey = `${url}\0${name}`;
+          if (seenProfileClaims.has(claimKey)) return true;
+          seenProfileClaims.add(claimKey);
+        }
+      }
     }
     return false;
   };
