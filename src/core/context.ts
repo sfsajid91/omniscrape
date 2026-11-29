@@ -172,8 +172,15 @@ const COLLECTIVE_DIRECTORY_SEGMENTS = new Set([
   "masthead",
 ]);
 
+const VIEW_QUERY_PARAMS = new Set(["amp", "outputtype", "sort", "order", "orderby"]);
+
+function isViewQueryParam(key: string, value: string): boolean {
+  const lower = key.toLowerCase();
+  if (lower === "page" || lower === "paged") return /^\d+$/.test(value);
+  return VIEW_QUERY_PARAMS.has(lower);
+}
+
 interface PageScope {
-  exactPageUrls: Set<string>;
   pageUrls: Set<string>;
   pageHosts: Set<string>;
 }
@@ -183,32 +190,36 @@ const pageScopeCache = new WeakMap<PageContext, PageScope>();
 function getPageScope(context: PageContext): PageScope {
   const cached = pageScopeCache.get(context);
   if (cached) return cached;
-  const exactPageUrls = new Set<string>();
   const pageUrls = new Set<string>();
   const pageHosts = new Set<string>();
   const addUrl = (raw: string) => {
     const comparable = comparableHttpUrl(raw);
     if (!comparable) return;
-    exactPageUrls.add(comparable);
     pageUrls.add(comparable);
     try {
       const parsed = new URL(comparable);
       pageHosts.add(parsed.host.toLowerCase().replace(/^www\./, ""));
       const unpaginatedPath = parsed.pathname.replace(/\/page\/\d+\/?$/i, "/");
-      const hasUnpaginatedPath = unpaginatedPath.split("/").filter(Boolean).length > 0;
-      if (parsed.search && hasUnpaginatedPath) {
-        const queryless = comparableHttpUrl(`${parsed.origin}${parsed.pathname}`);
-        if (queryless) pageUrls.add(queryless);
+      let strippedSearch = parsed.search;
+      let strippedViewParam = false;
+      if (parsed.search) {
+        const remaining = new URLSearchParams();
+        for (const [key, value] of parsed.searchParams) {
+          if (isViewQueryParam(key, value)) strippedViewParam = true;
+          else remaining.append(key, value);
+        }
+        strippedSearch = remaining.toString() ? `?${remaining.toString()}` : "";
+        if (strippedViewParam) {
+          const viewStripped = comparableHttpUrl(`${parsed.origin}${parsed.pathname}${strippedSearch}`);
+          if (viewStripped) pageUrls.add(viewStripped);
+        }
       }
       if (unpaginatedPath !== parsed.pathname) {
         const unpaginatedSameQuery = comparableHttpUrl(`${parsed.origin}${unpaginatedPath}${parsed.search}`);
-        if (unpaginatedSameQuery) {
-          exactPageUrls.add(unpaginatedSameQuery);
-          pageUrls.add(unpaginatedSameQuery);
-        }
-        if (hasUnpaginatedPath && parsed.search) {
-          const unpaginated = comparableHttpUrl(`${parsed.origin}${unpaginatedPath}`);
-          if (unpaginated) pageUrls.add(unpaginated);
+        if (unpaginatedSameQuery) pageUrls.add(unpaginatedSameQuery);
+        if (strippedViewParam) {
+          const unpaginatedViewStripped = comparableHttpUrl(`${parsed.origin}${unpaginatedPath}${strippedSearch}`);
+          if (unpaginatedViewStripped) pageUrls.add(unpaginatedViewStripped);
         }
       }
     } catch {
@@ -221,14 +232,9 @@ function getPageScope(context: PageContext): PageScope {
     const href = httpUrl(link.href, context.baseUrl);
     if (href) addUrl(href);
   }
-  const scope = { exactPageUrls, pageUrls, pageHosts };
+  const scope = { pageUrls, pageHosts };
   pageScopeCache.set(context, scope);
   return scope;
-}
-
-export function isExactPageUrl(url: string, context: PageContext): boolean {
-  const comparable = comparableHttpUrl(url);
-  return !!comparable && getPageScope(context).exactPageUrls.has(comparable);
 }
 
 export function isPageScopeUrl(url: string, context: PageContext): boolean {

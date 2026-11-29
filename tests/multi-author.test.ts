@@ -2601,9 +2601,7 @@ describe("confirmed authors array", () => {
         })}`,
       });
       expect(res.author.name).toBe("Bob Writer");
-      if (articlePageUrl.includes("/page/2")) {
-        expect(res.author.email).toBe("bob@example.org");
-      }
+      expect(res.author.email).toBe("bob@example.org");
     }
 
     // Bare "#" @id stays distinct from fragmentless pageUrl @id across resolveId and candidateIdentity
@@ -2715,5 +2713,134 @@ describe("confirmed authors array", () => {
       })}`,
     });
     expect(queryRoutedDomPlusIndex.author.name).toBe("Alice Real");
+
+    // Query-routed pages do not promote unrelated queryless Person url/@id or suppress exact root Person via queryless NewsArticle
+    const queryRoutedPersonUrl = parseHtml({
+      pageUrl: "https://example.com/article.php?id=2",
+      html: `<article><span class="byline">By Alice Real</span></article>${ld({
+        "@context": "https://schema.org",
+        "@type": "Person",
+        url: "https://example.com/article.php",
+        name: "Bob Index",
+      })}`,
+    });
+    expect(queryRoutedPersonUrl.author.name).toBe("Alice Real");
+
+    const queryRoutedProfilePair = parseHtml({
+      pageUrl: "https://example.com/profile.php?id=2",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "Person", url: "https://example.com/profile.php?id=2", name: "Alice Real" },
+          { "@type": "Person", url: "https://example.com/profile.php", name: "Bob Index" },
+        ],
+      }),
+    });
+    expect(queryRoutedProfilePair.author.name).toBe("Alice Real");
+
+    const queryRoutedPersonId = parseHtml({
+      pageUrl: "https://example.com/article.php?id=2",
+      html: `<article><span class="byline">By Alice Real</span></article>${ld({
+        "@context": "https://schema.org",
+        "@type": "Person",
+        "@id": "https://example.com/article.php",
+        name: "Bob Index",
+      })}`,
+    });
+    expect(queryRoutedPersonId.author.name).toBe("Alice Real");
+
+    const queryRoutedRootPersonPlusIndexArticle = parseHtml({
+      pageUrl: "https://example.com/index.php?author=alice",
+      html: `${ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/index.php",
+            headline: "Latest",
+            author: { "@type": "Person", name: "Bob Index" },
+          },
+          {
+            "@type": "Person",
+            "@id": "https://example.com/index.php?author=alice",
+            name: "Alice Real",
+            email: "alice@example.org",
+          },
+        ],
+      })}${nextPayload({
+        author: { name: "Alice Real", url: "https://example.com/index.php?author=alice", bio: "Tech writer" },
+      })}`,
+    });
+    expect(queryRoutedRootPersonPlusIndexArticle.author).toMatchObject({
+      name: "Alice Real",
+      email: "alice@example.org",
+      bio: "Tech writer",
+    });
+
+    // Mixed content + view query params strip only view/numeric-page params and preserve routing params
+    const mixedContentAndAmp = parseHtml({
+      pageUrl: "https://example.com/article.php?id=2&amp=1",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/article.php?id=2",
+            headline: "Story 2",
+            author: { "@type": "Person", name: "Alice Real", email: "alice@example.org" },
+          },
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/article.php",
+            headline: "Index",
+            author: { "@type": "Person", name: "Bob Index" },
+          },
+        ],
+      }),
+    });
+    expect(mixedContentAndAmp.author).toMatchObject({ name: "Alice Real", email: "alice@example.org" });
+
+    const nonNumericPageRoute = parseHtml({
+      pageUrl: "https://example.com/index.php?page=about",
+      html: `<article><span class="byline">By Alice Real</span></article>${ld({
+        "@context": "https://schema.org",
+        "@type": "NewsArticle",
+        url: "https://example.com/index.php",
+        headline: "Index",
+        author: { "@type": "Person", name: "Bob Index" },
+      })}`,
+    });
+    expect(nonNumericPageRoute.author.name).toBe("Alice Real");
+
+    const rootAuthorQueryWithNumericPage = parseHtml({
+      pageUrl: "https://example.com/?author=42&page=2",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "Person", url: "https://example.com/?author=42", name: "Alice Real" },
+          { "@type": "Person", url: "https://example.com/", name: "Bob Home" },
+        ],
+      }),
+    });
+    expect(rootAuthorQueryWithNumericPage.author.name).toBe("Alice Real");
+
+    for (const rootViewPageUrl of ["https://alice.example/?page=2", "https://alice.example/page/2?sort=recent"]) {
+      const rootViewReconciled = parseHtml({
+        pageUrl: rootViewPageUrl,
+        html: `${ld({
+          "@context": "https://schema.org",
+          "@type": "Person",
+          "@id": "https://alice.example/",
+          name: "Alice Doe",
+          email: "alice@example.org",
+        })}${nextPayload({ author: { name: "Alice Doe", url: "https://alice.example/", bio: "Writer" } })}`,
+      });
+      expect(rootViewReconciled.author).toMatchObject({
+        name: "Alice Doe",
+        email: "alice@example.org",
+        bio: "Writer",
+      });
+      expect(rootViewReconciled.review).toEqual([]);
+    }
   });
 });
