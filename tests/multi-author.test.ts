@@ -4695,5 +4695,99 @@ describe("confirmed authors array", () => {
     expect(nonAsciiSlugBridge.author.name).toBe("José García");
     expect(nonAsciiSlugBridge.author.id).toBe(42);
     expect(nonAsciiSlugBridge.review).toEqual([]);
+
+    // Fragment @id in mainEntityOfPage does not promote split or external articles to current page
+    const splitExternalArticleFragmentMainEntity = parseHtml({
+      pageUrl: "https://example.com/stories/story-a",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/stories/story-a",
+            headline: "Main Story A",
+            author: { "@type": "Person", name: "Alice Main", url: "https://example.com/authors/alice" },
+          },
+          {
+            "@type": "NewsArticle",
+            "@id": "#related-art",
+            url: "https://example.com/stories/story-b",
+            headline: "Related Story B",
+            author: { "@type": "Person", name: "Bob Related", url: "https://example.com/authors/bob" },
+          },
+          { "@id": "#related-art", mainEntityOfPage: { "@id": "#related-page" } },
+          { "@type": "WebPage", "@id": "#related-page", url: "https://example.com/stories/story-b" },
+        ],
+      }),
+    });
+    expect(splitExternalArticleFragmentMainEntity.author.name).toBe("Alice Main");
+    expect(splitExternalArticleFragmentMainEntity.articles.map((a) => a.title)).toEqual(["Main Story A"]);
+
+    const profileExternalArticleFragmentMainEntity = parseHtml({
+      pageUrl: "https://example.com/authors/alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "Person", "@id": "#alice", name: "Alice Profile", url: "https://example.com/authors/alice" },
+          {
+            "@type": "NewsArticle",
+            "@id": "#other-art",
+            url: "https://example.com/stories/other-story",
+            headline: "Other Story",
+            author: { "@type": "Person", name: "Bob Writer", url: "https://example.com/authors/bob" },
+          },
+          { "@id": "#other-art", mainEntityOfPage: { "@id": "#other-page" } },
+          { "@type": "WebPage", "@id": "#other-page", url: "https://example.com/stories/other-story" },
+        ],
+      }),
+    });
+    expect(profileExternalArticleFragmentMainEntity.author.name).toBe("Alice Profile");
+
+    // Split BreadcrumbList with single-object itemListElement still blocks editor promotion
+    const splitSingleObjBreadcrumbEditor = parseHtml({
+      pageUrl: "https://example.com/authors/alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "Person", "@id": "#alice", name: "Alice Editor", url: "https://example.com/authors/alice" },
+          { "@type": "BreadcrumbList", "@id": "#bc" },
+          { "@id": "#bc", itemListElement: { "@type": "WebPage", "@id": "#wp", editor: { "@id": "#alice" } } },
+        ],
+      }),
+    });
+    expect(splitSingleObjBreadcrumbEditor.author.name).toBe("Unknown Author");
+
+    // ItemList with @id-referenced ListItem or string @id item does not block the editor's own author profile
+    for (const extraNodes of [
+      [
+        { "@type": "ItemList", itemListElement: [{ "@id": "#li-1" }] },
+        {
+          "@type": "ListItem",
+          "@id": "#li-1",
+          position: 1,
+          item: { "@type": "CreativeWork", headline: "Story Alice Edited", editor: { "@id": "#alice" } },
+        },
+      ],
+      [
+        { "@type": "ItemList", itemListElement: [{ "@type": "ListItem", position: 1, item: "#work-1" }] },
+        { "@type": "CreativeWork", "@id": "#work-1", headline: "Story Alice Edited", editor: { "@id": "#alice" } },
+      ],
+      [
+        { "@type": "ItemList", itemListElement: ["#work-1"] },
+        { "@type": "CreativeWork", "@id": "#work-1", headline: "Story Alice Edited", editor: { "@id": "#alice" } },
+      ],
+    ]) {
+      const res = parseHtml({
+        pageUrl: "https://example.com/authors/alice",
+        html: ld({
+          "@context": "https://schema.org",
+          "@graph": [
+            { "@type": "Person", "@id": "#alice", name: "Alice Editor", url: "https://example.com/authors/alice" },
+            ...extraNodes,
+          ],
+        }),
+      });
+      expect(res.author.name).toBe("Alice Editor");
+    }
   });
 });
