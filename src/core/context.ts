@@ -192,13 +192,20 @@ function getPageScope(context: PageContext): PageScope {
       const parsed = new URL(comparable);
       pageHosts.add(parsed.host.toLowerCase().replace(/^www\./, ""));
       const unpaginatedPath = parsed.pathname.replace(/\/page\/\d+\/?$/i, "/");
-      if (parsed.search && parsed.pathname.split("/").filter(Boolean).length > 0) {
+      const hasUnpaginatedPath = unpaginatedPath.split("/").filter(Boolean).length > 0;
+      if (parsed.search && hasUnpaginatedPath) {
         const queryless = comparableHttpUrl(`${parsed.origin}${parsed.pathname}`);
         if (queryless) pageUrls.add(queryless);
       }
-      if (unpaginatedPath !== parsed.pathname && unpaginatedPath.split("/").filter(Boolean).length > 0) {
-        const unpaginated = comparableHttpUrl(`${parsed.origin}${unpaginatedPath}`);
-        if (unpaginated) pageUrls.add(unpaginated);
+      if (unpaginatedPath !== parsed.pathname) {
+        if (hasUnpaginatedPath) {
+          const unpaginated = comparableHttpUrl(`${parsed.origin}${unpaginatedPath}`);
+          if (unpaginated) pageUrls.add(unpaginated);
+        }
+        if (parsed.search) {
+          const unpaginatedWithQuery = comparableHttpUrl(`${parsed.origin}${unpaginatedPath}${parsed.search}`);
+          if (unpaginatedWithQuery) pageUrls.add(unpaginatedWithQuery);
+        }
       }
     } catch {
       /* Invalid URL. */

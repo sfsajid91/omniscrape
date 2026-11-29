@@ -2199,5 +2199,79 @@ describe("confirmed authors array", () => {
       });
       expect(res.authors).toEqual([]);
     }
+
+    // Paginated query-root URL (/page/2?author=1) does not leak queryless /page/2 into pageUrls
+    const paginatedQueryRoot = parseHtml({
+      pageUrl: "https://example.com/page/2?author=1",
+      html: `${ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "ProfilePage", mainEntity: { "@id": "#alice" } },
+          {
+            "@type": "Person",
+            "@id": "#alice",
+            name: "Alice Doe",
+            url: "https://example.com/page/2",
+            email: "alice@example.org",
+          },
+        ],
+      })}<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+        props: { pageProps: { author: { name: "Alice Doe", url: "https://example.com/page/2", bio: "Wrong merge" } } },
+      })}</script>`,
+    });
+    expect(paginatedQueryRoot.author.name).toBe("Unknown Author");
+    expect(paginatedQueryRoot.review).toHaveLength(2);
+
+    // Paginated article with query string (/news/story-1/page/2?sort=asc) includes unpaginated-with-query in pageUrls
+    const paginatedQueryCoauthors = parseHtml({
+      pageUrl: "https://example.com/news/story-1/page/2?sort=asc",
+      html: ld({
+        "@type": "NewsArticle",
+        url: "https://example.com/news/story-1/page/2?sort=asc",
+        author: [
+          {
+            "@type": "Person",
+            "@id": "https://example.com/news/story-1?sort=asc#a1",
+            name: "Alex Smith",
+            url: "https://example.com/news/story-1?sort=asc",
+            email: "a1@example.org",
+          },
+          {
+            "@type": "Person",
+            "@id": "https://example.com/news/story-1?sort=asc#a2",
+            name: "Alex Smith",
+            url: "https://example.com/news/story-1?sort=asc",
+            email: "a2@example.org",
+          },
+        ],
+      }),
+    });
+    expect(paginatedQueryCoauthors.authors.map(({ email }) => email)).toEqual(["a1@example.org", "a2@example.org"]);
+
+    const paginatedQueryNoMerge = parseHtml({
+      pageUrl: "https://example.com/news/story-1/page/2?sort=asc",
+      html: `${ld({
+        "@context": "https://schema.org",
+        "@type": "NewsArticle",
+        url: "https://example.com/news/story-1/page/2?sort=asc",
+        author: {
+          "@type": "Person",
+          "@id": "#alice",
+          name: "Alice Doe",
+          url: "https://example.com/news/story-1?sort=asc",
+          email: "alice@example.org",
+        },
+      })}<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+        props: {
+          pageProps: {
+            article: {
+              author: { name: "Alice Doe", url: "https://example.com/news/story-1?sort=asc", bio: "Wrong merge" },
+            },
+          },
+        },
+      })}</script>`,
+    });
+    expect(paginatedQueryNoMerge.author.name).toBe("Unknown Author");
+    expect(paginatedQueryNoMerge.review).toHaveLength(2);
   });
 });
