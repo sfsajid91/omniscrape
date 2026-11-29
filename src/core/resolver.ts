@@ -12,8 +12,8 @@ import {
   type ReviewAuthor,
   type TechStack,
 } from "../types";
-import { comparableHttpUrl, foldLatinDiacritics, httpUrl, isAuthorProfileUrl } from "../values";
-import type { PageContext } from "./context";
+import { comparableHttpUrl, foldLatinDiacritics } from "../values";
+import { isIndividualProfileUrl, type PageContext } from "./context";
 import type { AuthorCandidate, ExtractedData, ValueEvidence } from "./evidence";
 
 export interface ResolverInput {
@@ -41,6 +41,13 @@ const AUTHOR_FIELDS = [
   "email",
 ] as const;
 
+function provenanceEntity(candidate: AuthorCandidate): string | undefined {
+  if (candidate.identityKind === "jsonld-id" && candidate.identity && !/^https?:\/\//i.test(candidate.identity)) {
+    return candidate.profileIdentity;
+  }
+  return candidate.identity ?? candidate.profileIdentity;
+}
+
 function provenanceItem(
   context: PageContext,
   field: string,
@@ -57,32 +64,16 @@ function candidateProvenance(
   fieldPrefix = "author",
 ): ProvenanceItem[] {
   const items: ProvenanceItem[] = [];
+  const entity = provenanceEntity(candidate);
   for (const field of AUTHOR_FIELDS) {
     const value = candidate.profile[field];
     const evidence = candidate.evidence[field];
     if (value !== undefined && evidence)
-      items.push(
-        provenanceItem(
-          context,
-          `${fieldPrefix}.${field}`,
-          value,
-          evidence,
-          candidate.identity ?? candidate.profileIdentity,
-        ),
-      );
+      items.push(provenanceItem(context, `${fieldPrefix}.${field}`, value, evidence, entity));
   }
   for (const [index, social] of (candidate.profile.socials ?? []).entries()) {
     const evidence = candidate.socialEvidence?.[index] ?? candidate.evidence.socials;
-    if (evidence)
-      items.push(
-        provenanceItem(
-          context,
-          `${fieldPrefix}.socials`,
-          social.url,
-          evidence,
-          candidate.identity ?? candidate.profileIdentity,
-        ),
-      );
+    if (evidence) items.push(provenanceItem(context, `${fieldPrefix}.socials`, social.url, evidence, entity));
   }
   return items;
 }
@@ -148,6 +139,7 @@ function candidateIdentity(candidate: AuthorCandidate): string | undefined {
       (raw.replace(/\/+$/, "").toLowerCase() || undefined)
     );
   }
+  if (candidate.identityKind === "jsonld-id") return raw;
   const cms = parseCmsIdentity(candidate);
   if (cms) return `${cms.source}@${cms.publisher}:${cms.id}`;
   return raw.replace(/\/+$/, "").toLowerCase() || undefined;
@@ -166,7 +158,7 @@ type IdentityMatcher = ((a: AuthorCandidate, b: AuthorCandidate) => boolean) & {
 
 // Build alias components once. A contested component keeps only exact identities:
 // accepting any edge in it could create a transitive identity collision.
-function identityIndex(candidates: AuthorCandidate[], pageUrl: string): IdentityMatcher {
+export function identityIndex(candidates: AuthorCandidate[], pageUrl: string): IdentityMatcher {
   const identities = new Map<AuthorCandidate, string | undefined>();
   const cachedId = (candidate: AuthorCandidate): string | undefined => {
     if (!identities.has(candidate)) identities.set(candidate, candidateIdentity(candidate));
@@ -221,12 +213,10 @@ function identityIndex(candidates: AuthorCandidate[], pageUrl: string): Identity
     }
     return value;
   };
-  const graphKeyFor = (candidate: AuthorCandidate): string | undefined =>
-    candidate.graphId ?? (candidate.identityKind === "jsonld-id" ? cachedId(candidate) : undefined);
-
   const explicitGraphProfiles = new Map<string, Set<string>>();
   for (const candidate of unique) {
-    const graphKey = graphKeyFor(candidate);
+    if (candidate.identityKind !== "jsonld-id") continue;
+    const graphKey = cachedId(candidate);
     if (!graphKey) continue;
     const explicit = candidate.profileIdentity && comparableHttpUrl(candidate.profileIdentity);
     if (explicit) addClaim(explicitGraphProfiles, graphKey, explicit);
@@ -237,10 +227,10 @@ function identityIndex(candidates: AuthorCandidate[], pageUrl: string): Identity
   }
   const graphProfileUrl = (candidate: AuthorCandidate, id: string | undefined): string | undefined => {
     if (candidate.profileIdentity) return comparableHttpUrl(candidate.profileIdentity);
-    const graphKey = graphKeyFor(candidate);
-    if (!graphKey) return undefined;
-    const explicit = explicitGraphProfiles.get(graphKey);
-    if (explicit?.size) return explicit.size === 1 ? explicit.values().next().value : undefined;
+    if (id) {
+      const explicit = explicitGraphProfiles.get(id);
+      if (explicit?.size) return explicit.size === 1 ? explicit.values().next().value : undefined;
+    }
     if (id && /^https?:\/\//i.test(id) && !id.includes("#")) return id;
     return undefined;
   };
@@ -251,19 +241,18 @@ function identityIndex(candidates: AuthorCandidate[], pageUrl: string): Identity
       if (prior !== undefined) join(i, prior);
       else exact.set(id, i);
     }
-    const graphKey = graphKeyFor(candidate);
-    const graph = candidate.identityKind === "jsonld-id" || !!candidate.graphId;
+    const graph = candidate.identityKind === "jsonld-id";
     const profile = graph ? graphProfileUrl(candidate, id) : id && /^https?:\/\//i.test(id) ? id : undefined;
-    if (graphKey) {
-      const explicitClaims = explicitGraphProfiles.get(graphKey);
+    if (graph && id) {
+      const explicitClaims = explicitGraphProfiles.get(id);
       if (explicitClaims?.size) {
         for (const claimed of explicitClaims) {
-          addClaim(profileGraphs, claimed, graphKey);
-          addClaim(graphProfiles, graphKey, claimed);
+          addClaim(profileGraphs, claimed, id);
+          addClaim(graphProfiles, id, claimed);
         }
       } else if (profile) {
-        addClaim(profileGraphs, profile, graphKey);
-        addClaim(graphProfiles, graphKey, profile);
+        addClaim(profileGraphs, profile, id);
+        addClaim(graphProfiles, id, profile);
       }
     }
     if (profile) {
@@ -347,15 +336,13 @@ function identityIndex(candidates: AuthorCandidate[], pageUrl: string): Identity
       component = { graphs: new Set(), urls: new Set(), cms: new Set() };
       components.set(key, component);
     }
-    if (candidate.graphId) component.graphs.add(candidate.graphId);
     if (id && candidate.identityKind === "jsonld-id") component.graphs.add(id);
     else if (id && /^https?:\/\//i.test(id)) component.urls.add(id);
     else if (id && !cmsKey(candidate)) component.cms.add(id);
     const cms = cmsKey(candidate);
     if (cms) component.cms.add(canonicalCms(cms));
-    const graphKey = graphKeyFor(candidate);
-    if (graphKey) {
-      const explicitClaims = explicitGraphProfiles.get(graphKey);
+    if (candidate.identityKind === "jsonld-id" && id) {
+      const explicitClaims = explicitGraphProfiles.get(id);
       if (explicitClaims?.size) {
         for (const claimed of explicitClaims) component.urls.add(claimed);
       } else {
@@ -369,18 +356,15 @@ function identityIndex(candidates: AuthorCandidate[], pageUrl: string): Identity
   });
   const urlHasCleanCms = (url: string): boolean => (profileCms.get(url)?.size ?? 0) <= 1;
   const exactProfileUrl = (candidate: AuthorCandidate, id: string): string | undefined => {
-    if (candidate.graphId && (graphProfiles.get(candidate.graphId)?.size ?? 0) > 1) return undefined;
     if (candidate.identityKind === "jsonld-id") {
-      const graphKey = graphKeyFor(candidate)!;
       const profile = graphProfileUrl(candidate, id);
       if (!profile) return undefined;
       if ((profileGraphs.get(profile)?.size ?? 0) > 1) return undefined;
-      if ((graphProfiles.get(graphKey)?.size ?? 0) > 1) return undefined;
+      if ((graphProfiles.get(id)?.size ?? 0) > 1) return undefined;
       if (!urlHasCleanCms(profile)) return undefined;
       return profile;
     }
     if (/^https?:\/\//i.test(id)) {
-      if (candidate.graphId && (profileGraphs.get(id)?.size ?? 0) > 1) return undefined;
       if (!urlHasCleanCms(id)) return undefined;
       return id;
     }
@@ -410,8 +394,7 @@ function identityIndex(candidates: AuthorCandidate[], pageUrl: string): Identity
     JSON.stringify([
       cachedId(candidate),
       candidate.identityKind,
-      candidate.graphId,
-      graphKeyFor(candidate)
+      candidate.identityKind === "jsonld-id"
         ? graphProfileUrl(candidate, cachedId(candidate))
         : candidate.profileIdentity && comparableHttpUrl(candidate.profileIdentity),
       cmsKey(candidate),
@@ -425,8 +408,9 @@ function identityIndex(candidates: AuthorCandidate[], pageUrl: string): Identity
     return key;
   };
   const hasConflictedGraph = (candidate: AuthorCandidate): boolean => {
-    const graphKey = graphKeyFor(candidate);
-    return !!graphKey && (graphProfiles.get(graphKey)?.size ?? 0) > 1;
+    if (candidate.identityKind !== "jsonld-id") return false;
+    const id = cachedId(candidate);
+    return !!id && (graphProfiles.get(id)?.size ?? 0) > 1;
   };
   const matches = (a: AuthorCandidate, b: AuthorCandidate): boolean => {
     if (a === b) return true;
@@ -445,10 +429,6 @@ function identityIndex(candidates: AuthorCandidate[], pageUrl: string): Identity
       )
         return false;
       if (hasConflictedGraph(a) || hasConflictedGraph(b)) return false;
-      if ((a.graphId || b.graphId) && /^https?:\/\//i.test(left) && (profileGraphs.get(left)?.size ?? 0) > 1) {
-        return false;
-      }
-      if (a.graphId && b.graphId && a.graphId !== b.graphId) return false;
       if (component && component.urls.size > 1 && a.identityKind === "jsonld-id") {
         const leftProfile = graphProfileUrl(a, left);
         const rightProfile = graphProfileUrl(b, right);
@@ -471,11 +451,10 @@ function identityIndex(candidates: AuthorCandidate[], pageUrl: string): Identity
     claimedUrls: (candidate: AuthorCandidate): Set<string> => {
       const urls = new Set<string>();
       const id = cachedId(candidate);
-      const graphKey = graphKeyFor(candidate);
-      if (graphKey) {
-        for (const url of explicitGraphProfiles.get(graphKey) ?? []) urls.add(url);
-      }
       if (candidate.identityKind === "jsonld-id") {
+        if (id) {
+          for (const url of explicitGraphProfiles.get(id) ?? []) urls.add(url);
+        }
         const profile = graphProfileUrl(candidate, id);
         if (profile) urls.add(profile);
       } else {
@@ -495,21 +474,6 @@ function identityIndex(candidates: AuthorCandidate[], pageUrl: string): Identity
 }
 
 const GENERIC_BYLINE_NAMES = new Set(["staff reporter", "staff writer", "newsroom", "news desk", "editorial staff"]);
-
-const COLLECTIVE_DIRECTORY_SEGMENTS = new Set([
-  "team",
-  "staff",
-  "people",
-  "editorial",
-  "newsroom",
-  "contributors",
-  "authors",
-  "writers",
-  "reporters",
-  "journalists",
-  "directory",
-  "masthead",
-]);
 
 function isStandaloneDomPlaceholder(candidate: AuthorCandidate, allPrimary: AuthorCandidate[]): boolean {
   if (candidate.identity) return false;
@@ -737,7 +701,7 @@ function resolveAuthor(
   const anchorRank = anchor ? rank(anchor, primary) : -1;
   const strongest = anchor ? primary.filter((candidate) => rank(candidate, primary) === anchorRank) : [];
   const identityMatches = new Set(anchor ? candidates.filter((candidate) => matches(anchor, candidate)) : []);
-  const hasIdentity = (candidate: AuthorCandidate) => !!candidate.identity || matches.hasConflictedGraph(candidate);
+  const hasIdentity = (candidate: AuthorCandidate) => !!candidate.identity;
   const ambiguous =
     !!anchor &&
     strongest.some(
@@ -849,13 +813,7 @@ function resolveAuthor(
         const evidence = candidate.evidence.email ?? candidate.evidence.name;
         if (evidence)
           provenance.push(
-            provenanceItem(
-              context,
-              `${fieldPrefix}.emails`,
-              email,
-              evidence,
-              candidate.identity ?? candidate.profileIdentity,
-            ),
+            provenanceItem(context, `${fieldPrefix}.emails`, email, evidence, provenanceEntity(candidate)),
           );
       }
     }
@@ -869,13 +827,7 @@ function resolveAuthor(
         author.socials.push(social);
       }
       provenance.push(
-        provenanceItem(
-          context,
-          `${fieldPrefix}.socials`,
-          social.url,
-          evidence,
-          candidate.identity ?? candidate.profileIdentity,
-        ),
+        provenanceItem(context, `${fieldPrefix}.socials`, social.url, evidence, provenanceEntity(candidate)),
       );
     }
   }
@@ -1006,48 +958,12 @@ function resolveAuthors(
         if (seenIds.has(id)) return true;
         seenIds.add(id);
       }
-      if (member.graphId && member.graphId !== id) {
-        if (seenIds.has(member.graphId)) return true;
-        seenIds.add(member.graphId);
-      }
       const cms = matches.cmsId(member);
       if (cms) {
         if (seenCms.has(cms)) return true;
         seenCms.add(cms);
       }
     }
-    const pageUrls = new Set<string>();
-    const pageComparable = comparableHttpUrl(context.pageUrl);
-    if (pageComparable) pageUrls.add(pageComparable);
-    for (const link of context.links) {
-      if (!link.rel.split(/\s+/).includes("canonical")) continue;
-      const href = httpUrl(link.href, context.baseUrl);
-      const comparable = href ? comparableHttpUrl(href) : undefined;
-      if (comparable) pageUrls.add(comparable);
-    }
-    let pageHost = "";
-    try {
-      pageHost = new URL(context.pageUrl).host.toLowerCase().replace(/^www\./, "");
-    } catch {
-      /* Invalid page URL. */
-    }
-    const isIndividualUrl = (url: string): boolean => {
-      if (isAuthorProfileUrl(url)) return true;
-      if (pageUrls.has(url)) return false;
-      try {
-        const parsed = new URL(url);
-        const segments = parsed.pathname
-          .split("/")
-          .filter(Boolean)
-          .map((segment) => segment.toLowerCase());
-        if (segments.length === 0) {
-          return parsed.host.toLowerCase().replace(/^www\./, "") !== pageHost;
-        }
-        return !COLLECTIVE_DIRECTORY_SEGMENTS.has(segments[segments.length - 1]!);
-      } catch {
-        return false;
-      }
-    };
     const seenProfileClaims = new Set<string>();
     const cmsSlugClaims = new Set<string>();
     const urlSlugClaims = new Set<string>();
@@ -1057,7 +973,7 @@ function resolveAuthors(
       const claimedUrls = matches.claimedUrls(member);
       for (const url of claimedUrls) {
         if (url !== id && seenIds.has(url)) return true;
-        if (name && isIndividualUrl(url)) {
+        if (name && isIndividualProfileUrl(url, context)) {
           const claimKey = `${url}\0${name}`;
           if (seenProfileClaims.has(claimKey)) return true;
           seenProfileClaims.add(claimKey);
@@ -1071,7 +987,7 @@ function resolveAuthors(
         id.includes("#")
       ) {
         const base = comparableHttpUrl(id);
-        if (base && name && isIndividualUrl(base)) {
+        if (base && name && isIndividualProfileUrl(base, context)) {
           const claimKey = `${base}\0${name}`;
           if (seenProfileClaims.has(claimKey)) return true;
           seenProfileClaims.add(claimKey);

@@ -1,4 +1,4 @@
-import { httpUrl } from "../values";
+import { comparableHttpUrl, httpUrl, isAuthorProfileUrl } from "../values";
 
 export type ParserDocument = Document;
 export type ParserElement = Element;
@@ -155,4 +155,73 @@ export function elementPath(element: ParserElement): string {
     current = current.parentElement;
   }
   return parts.reverse().join(" > ");
+}
+
+const COLLECTIVE_DIRECTORY_SEGMENTS = new Set([
+  "team",
+  "staff",
+  "people",
+  "editorial",
+  "newsroom",
+  "contributors",
+  "authors",
+  "writers",
+  "reporters",
+  "journalists",
+  "directory",
+  "masthead",
+]);
+
+interface PageScope {
+  pageUrls: Set<string>;
+  pageHosts: Set<string>;
+}
+
+const pageScopeCache = new WeakMap<PageContext, PageScope>();
+
+function getPageScope(context: PageContext): PageScope {
+  const cached = pageScopeCache.get(context);
+  if (cached) return cached;
+  const pageUrls = new Set<string>();
+  const pageHosts = new Set<string>();
+  const addUrl = (raw: string) => {
+    const comparable = comparableHttpUrl(raw);
+    if (!comparable) return;
+    pageUrls.add(comparable);
+    try {
+      pageHosts.add(new URL(comparable).host.toLowerCase().replace(/^www\./, ""));
+    } catch {
+      /* Invalid URL. */
+    }
+  };
+  addUrl(context.pageUrl);
+  for (const link of context.links) {
+    if (!link.rel.split(/\s+/).includes("canonical")) continue;
+    const href = httpUrl(link.href, context.baseUrl);
+    if (href) addUrl(href);
+  }
+  const scope = { pageUrls, pageHosts };
+  pageScopeCache.set(context, scope);
+  return scope;
+}
+
+export function isIndividualProfileUrl(url: string, context: PageContext): boolean {
+  const comparable = comparableHttpUrl(url);
+  if (!comparable) return false;
+  const { pageUrls, pageHosts } = getPageScope(context);
+  try {
+    const parsed = new URL(comparable);
+    const segments = parsed.pathname
+      .split("/")
+      .filter(Boolean)
+      .map((segment) => segment.toLowerCase());
+    if (segments.length === 0) {
+      return !pageHosts.has(parsed.host.toLowerCase().replace(/^www\./, ""));
+    }
+    if (COLLECTIVE_DIRECTORY_SEGMENTS.has(segments[segments.length - 1]!)) return false;
+    if (isAuthorProfileUrl(comparable)) return true;
+    return !pageUrls.has(comparable);
+  } catch {
+    return false;
+  }
 }

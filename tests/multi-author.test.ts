@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import type { AuthorCandidate } from "../src/core/evidence";
+import { identityIndex } from "../src/core/resolver";
 import { parseHtml } from "../src/index";
 import { ParserOutputSchema } from "../src/types";
 
@@ -962,5 +964,343 @@ describe("confirmed authors array", () => {
       email: "alice@example.org",
     });
     expect(profileWithStoryFragmentSibling.authors).toHaveLength(1);
+  });
+
+  test("handles non-allowlisted profile fragments, canonical AMP root fragments, and non-HTTP @id equivalence", () => {
+    const pageUrl = "https://www.publisher.example/story";
+    const ld = (obj: object) => `<script type="application/ld+json">${JSON.stringify(obj)}</script>`;
+    const cms = (story: object) => `<script id="static-page">${JSON.stringify({ qt: { data: { story } } })}</script>`;
+
+    // Finding 1: non-allowlisted profile route with fragment
+    const journalistCoauthors = parseHtml({
+      pageUrl,
+      html: ld({
+        "@type": "NewsArticle",
+        url: pageUrl,
+        author: [
+          {
+            "@type": "Person",
+            "@id": "#alice-1",
+            name: "Alice Reporter",
+            url: "/journalists/alice",
+            email: "one@example.org",
+          },
+          {
+            "@type": "Person",
+            "@id": "#alice-2",
+            name: "Alice Reporter",
+            url: "/journalists/alice#bio",
+            email: "two@example.org",
+          },
+        ],
+      }),
+    });
+    expect(journalistCoauthors.authors).toEqual([]);
+
+    const journalistSingleCms = parseHtml({
+      pageUrl,
+      html:
+        ld({
+          "@type": "NewsArticle",
+          url: pageUrl,
+          author: {
+            "@type": "Person",
+            "@id": "#alice",
+            name: "Alice Reporter",
+            url: "/journalists/alice#bio",
+            email: "alice@example.org",
+          },
+        }) + cms({ authors: [{ id: 42, name: "Alice Reporter", url: "/journalists/alice", bio: "Hydration bio" }] }),
+    });
+    expect(journalistSingleCms.author).toMatchObject({
+      name: "Alice Reporter",
+      id: 42,
+      bio: "Hydration bio",
+      email: "alice@example.org",
+    });
+
+    const journalistSplitConflicted = parseHtml({
+      pageUrl,
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "NewsArticle", url: pageUrl, author: { "@id": "#alice" } },
+          {
+            "@type": "Person",
+            "@id": "#alice",
+            name: "Alice Reporter",
+            url: "/journalists/alice#bio",
+            email: "alice@example.org",
+          },
+          { "@type": "Person", "@id": "#alice", url: "/journalists/alice-2#bio" },
+        ],
+      }),
+    });
+    expect(journalistSplitConflicted.author.name).toBe("Unknown Author");
+    expect(journalistSplitConflicted.authors).toEqual([]);
+
+    // Finding 2: split blank node fragments with unrelated #other claiming same profile URL
+    const splitBlankWithOther = parseHtml({
+      pageUrl,
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "NewsArticle", url: pageUrl, author: { "@id": "_:alice" } },
+          {
+            "@type": "Person",
+            "@id": "_:alice",
+            name: "Alice Reporter",
+            url: "/authors/alice",
+            email: "alice@example.org",
+          },
+          { "@type": "Person", "@id": "_:alice", jobTitle: "Senior Reporter" },
+          { "@type": "Person", "@id": "#other", name: "Other Alice", url: "/authors/alice" },
+        ],
+      }),
+    });
+    expect(splitBlankWithOther.author).toMatchObject({
+      name: "Alice Reporter",
+      slug: "alice",
+      designation: "Senior Reporter",
+      email: "alice@example.org",
+    });
+    expect(splitBlankWithOther.provenance.find(({ field }) => field === "author.name")?.entity).toBe(
+      "https://www.publisher.example/authors/alice",
+    );
+
+    // Finding 3: single _:alice with fragment profile + CMS slug bridge, and order-independent fragment preference
+    const blankFragmentPlusCms = parseHtml({
+      pageUrl,
+      html:
+        ld({
+          "@context": "https://schema.org",
+          "@type": "NewsArticle",
+          url: pageUrl,
+          author: {
+            "@id": "_:alice",
+            "@type": "Person",
+            name: "Alice Reporter",
+            url: "/authors/alice#bio",
+            email: "alice@example.org",
+          },
+        }) + cms({ authors: [{ id: 42, slug: "alice", name: "Alice Reporter", bio: "Hydration bio" }] }),
+    });
+    expect(blankFragmentPlusCms.author).toMatchObject({
+      name: "Alice Reporter",
+      id: 42,
+      slug: "alice",
+      bio: "Hydration bio",
+      email: "alice@example.org",
+    });
+
+    for (const id of ["#alice", "_:alice"]) {
+      const fragFirst = parseHtml({
+        pageUrl,
+        html: ld({
+          "@context": "https://schema.org",
+          "@graph": [
+            { "@type": "NewsArticle", url: pageUrl, author: { "@id": id } },
+            {
+              "@type": "Person",
+              "@id": id,
+              name: "Alice Reporter",
+              url: "/authors/alice#bio",
+              email: "alice@example.org",
+            },
+            { "@type": "Person", "@id": id, url: "/authors/alice" },
+          ],
+        }),
+      });
+      const baseFirst = parseHtml({
+        pageUrl,
+        html: ld({
+          "@context": "https://schema.org",
+          "@graph": [
+            { "@type": "NewsArticle", url: pageUrl, author: { "@id": id } },
+            {
+              "@type": "Person",
+              "@id": id,
+              name: "Alice Reporter",
+              url: "/authors/alice",
+              email: "alice@example.org",
+            },
+            { "@type": "Person", "@id": id, url: "/authors/alice#bio" },
+          ],
+        }),
+      });
+      expect(fragFirst.author).toEqual(baseFirst.author);
+      expect(fragFirst.authors).toEqual(baseFirst.authors);
+      expect(fragFirst.provenance.map(({ field, entity }) => [field, entity])).toEqual(
+        baseFirst.provenance.map(({ field, entity }) => [field, entity]),
+      );
+    }
+
+    // Finding 4: strict equivalence relation and order independence across mixed @id / collective-fragment candidates
+    const ev = { source: "json-ld", sourcePath: "script[0]", scope: "byline" as const, confidence: "high" as const };
+    const teamCandidates: AuthorCandidate[] = [
+      {
+        profile: { name: "Alice" },
+        identity: "https://example.com/team#alice",
+        identityKind: "jsonld-id",
+        primary: true,
+        evidence: { name: ev },
+      },
+      {
+        profile: { name: "Alice" },
+        identity: "_:a1",
+        identityKind: "jsonld-id",
+        primary: true,
+        evidence: { name: ev },
+      },
+      {
+        profile: { name: "Alice" },
+        identity: "_:a2",
+        identityKind: "jsonld-id",
+        primary: true,
+        evidence: { name: ev },
+      },
+    ];
+    const teamMatcher = identityIndex(teamCandidates, "https://example.com/story");
+    for (let i = 0; i < teamCandidates.length; i++) {
+      for (let j = 0; j < teamCandidates.length; j++) {
+        expect(teamMatcher(teamCandidates[i]!, teamCandidates[j]!)).toBe(i === j);
+      }
+    }
+
+    const mixedTeamAndProfile: AuthorCandidate[] = [
+      {
+        profile: { name: "Alice" },
+        identity: "_:alice",
+        identityKind: "jsonld-id",
+        profileIdentity: "https://example.com/authors/alice",
+        primary: true,
+        evidence: { name: ev },
+      },
+      {
+        profile: { name: "Alice" },
+        identity: "_:alice",
+        identityKind: "jsonld-id",
+        profileIdentity: "https://example.com/authors/alice",
+        primary: true,
+        evidence: { name: ev },
+      },
+      {
+        profile: { name: "Alice" },
+        identity: "https://example.com/team#alice",
+        identityKind: "jsonld-id",
+        primary: true,
+        evidence: { name: ev },
+      },
+    ];
+    for (const ordered of [mixedTeamAndProfile, [...mixedTeamAndProfile].reverse()]) {
+      const m = identityIndex(ordered, "https://example.com/story");
+      expect(m(mixedTeamAndProfile[0]!, mixedTeamAndProfile[1]!)).toBe(true);
+      expect(m(mixedTeamAndProfile[1]!, mixedTeamAndProfile[0]!)).toBe(true);
+      expect(m(mixedTeamAndProfile[0]!, mixedTeamAndProfile[2]!)).toBe(false);
+      expect(m(mixedTeamAndProfile[2]!, mixedTeamAndProfile[0]!)).toBe(false);
+      expect(m(mixedTeamAndProfile[1]!, mixedTeamAndProfile[2]!)).toBe(false);
+      expect(m(mixedTeamAndProfile[2]!, mixedTeamAndProfile[1]!)).toBe(false);
+    }
+
+    const distinctCaseBlankNodes = parseHtml({
+      pageUrl,
+      html: ld({
+        "@context": "https://schema.org",
+        "@type": "NewsArticle",
+        url: pageUrl,
+        author: [
+          { "@id": "_:alice", "@type": "Person", name: "Alice One", email: "lower@example.org" },
+          { "@id": "_:Alice", "@type": "Person", name: "Alice Two", email: "upper@example.org" },
+        ],
+      }),
+    });
+    expect(distinctCaseBlankNodes.authors.map(({ email }) => email)).toEqual([
+      "lower@example.org",
+      "upper@example.org",
+    ]);
+
+    // Finding 5: URL-less _:alice co-authors (conflicted bypass + split unconflicted)
+    const blankBypassAttempt = parseHtml({
+      pageUrl,
+      html:
+        ld({
+          "@context": "https://schema.org",
+          "@graph": [
+            { "@type": "NewsArticle", url: pageUrl, author: [{ "@id": "_:alice" }, { "@id": "_:bob" }] },
+            { "@type": "Person", "@id": "_:alice", name: "Alice Reporter" },
+            { "@type": "Person", "@id": "_:alice", url: "/authors/alice" },
+            { "@type": "Person", "@id": "_:alice", url: "/authors/alice-2" },
+            { "@type": "Person", "@id": "_:bob", name: "Bob Writer", url: "/authors/bob" },
+          ],
+        }) +
+        `<div class="byline"><a href="/authors/alice">Alice Reporter</a> and <a href="/authors/bob">Bob Writer</a></div>`,
+    });
+    expect(blankBypassAttempt.author.name).toBe("Unknown Author");
+    expect(blankBypassAttempt.authors).toEqual([]);
+
+    const blankSplitCoauthors = parseHtml({
+      pageUrl,
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "NewsArticle", url: pageUrl, author: [{ "@id": "_:alice" }, { "@id": "_:bob" }] },
+          { "@type": "Person", "@id": "_:alice", name: "Alice Reporter", email: "alice@example.org" },
+          { "@type": "Person", "@id": "_:alice", jobTitle: "Senior Reporter" },
+          { "@type": "Person", "@id": "_:bob", name: "Bob Writer", email: "bob@example.org" },
+        ],
+      }),
+    });
+    expect(blankSplitCoauthors.authors).toHaveLength(2);
+    expect(blankSplitCoauthors.authors[0]).toMatchObject({
+      name: "Alice Reporter",
+      email: "alice@example.org",
+      designation: "Senior Reporter",
+    });
+    expect(blankSplitCoauthors.authors[1]).toMatchObject({ name: "Bob Writer", email: "bob@example.org" });
+    expect(
+      blankSplitCoauthors.provenance.some(({ field, entity }) => field.startsWith("authors[") && entity !== undefined),
+    ).toBe(false);
+
+    // Finding 6: canonical AMP root fragments & nested collective directory segments
+    const ampCanonicalRootFragments = parseHtml({
+      pageUrl: "https://amp.example.com/2026/story",
+      html:
+        `<link rel="canonical" href="https://www.example.com/2026/story">` +
+        ld({
+          "@type": "NewsArticle",
+          url: "https://www.example.com/2026/story",
+          author: [
+            {
+              "@type": "Person",
+              name: "Alex Smith",
+              url: "https://www.example.com/#alex-1",
+              email: "alex1@example.com",
+            },
+            {
+              "@type": "Person",
+              name: "Alex Smith",
+              url: "https://www.example.com/#alex-2",
+              email: "alex2@example.com",
+            },
+          ],
+        }),
+    });
+    expect(ampCanonicalRootFragments.authors.map(({ email }) => email)).toEqual([
+      "alex1@example.com",
+      "alex2@example.com",
+    ]);
+
+    const nestedTeamFragments = parseHtml({
+      pageUrl: "https://example.com/story",
+      html: ld({
+        "@type": "NewsArticle",
+        url: "https://example.com/story",
+        author: [
+          { "@type": "Person", name: "Alex Smith", url: "/authors/team#alex-1", email: "alex1@example.com" },
+          { "@type": "Person", name: "Alex Smith", url: "/authors/team#alex-2", email: "alex2@example.com" },
+        ],
+      }),
+    });
+    expect(nestedTeamFragments.authors.map(({ email }) => email)).toEqual(["alex1@example.com", "alex2@example.com"]);
   });
 });

@@ -1,4 +1,4 @@
-import type { PageContext } from "../core/context";
+import { isIndividualProfileUrl, type PageContext } from "../core/context";
 import type { ArticleCandidate, AuthorCandidate, ExtractedData, ValueEvidence } from "../core/evidence";
 import { emptyExtraction } from "../core/evidence";
 import type { AuthorProfile } from "../types";
@@ -265,9 +265,12 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
     const urls = new Map<string, string>();
     for (const ref of references.get(id) ?? []) {
       const url = httpUrl(ref.value.url, context.baseUrl);
-      if (url && isProfileCandidateUrl(url)) {
+      if (url && isProfileCandidateUrl(url, context)) {
         const key = comparableHttpUrl(url) ?? url;
-        if (!urls.has(key)) urls.set(key, url);
+        const existing = urls.get(key);
+        if (!existing || (hasUrlFragment(existing) && (!hasUrlFragment(url) || url < existing))) {
+          urls.set(key, url);
+        }
       }
     }
     return [...urls.values()];
@@ -601,12 +604,16 @@ function entityKey(entity: Entity, path: string, context: PageContext): string {
   return id ? (resolveId(id, context) ?? id) : path;
 }
 
-function isProfileCandidateUrl(url: string): boolean {
+function hasUrlFragment(url: string): boolean {
   try {
-    return new URL(url).hash.length <= 1 || isAuthorProfileUrl(url);
+    return new URL(url).hash.length > 1;
   } catch {
     return false;
   }
+}
+
+function isProfileCandidateUrl(url: string, context: PageContext): boolean {
+  return !hasUrlFragment(url) || isIndividualProfileUrl(url, context);
 }
 
 function personCandidate(
@@ -680,20 +687,28 @@ function personCandidate(
   }
   const idUrl = httpIdUrl(entity["@id"], context.baseUrl);
   const rawId = text(entity["@id"]);
-  const resolvedGraphId = rawId ? resolveId(rawId, context) : undefined;
-  const nonHttpGraphId = !idUrl && resolvedGraphId ? resolvedGraphId : undefined;
+  const nonHttpId =
+    !idUrl && rawId && /^(?:urn:|tag:|did:|doi:|_:)/i.test(rawId.trim()) ? resolveId(rawId, context) : undefined;
+  const resolvedId = idUrl ?? nonHttpId;
   const fallbackUrl = sharedUrls.length === 1 ? sharedUrls[0] : undefined;
   const preferredUrl = explicitUrl ?? fallbackUrl;
-  const hasUrlFragment = !!preferredUrl && new URL(preferredUrl).hash.length > 1;
-  const identity = idUrl ?? preferredUrl;
-  const identityKind = idUrl || hasUrlFragment ? "jsonld-id" : undefined;
-  const profileIdentity = preferredUrl && isProfileCandidateUrl(preferredUrl) ? preferredUrl : undefined;
+  const preferredHasFragment = !!preferredUrl && hasUrlFragment(preferredUrl);
+  const identity = resolvedId ?? preferredUrl;
+  const identityKind = resolvedId || preferredHasFragment ? "jsonld-id" : undefined;
+  const profileIdentity =
+    explicitUrl && isProfileCandidateUrl(explicitUrl, context)
+      ? fallbackUrl &&
+        hasUrlFragment(explicitUrl) &&
+        !hasUrlFragment(fallbackUrl) &&
+        comparableHttpUrl(fallbackUrl) === comparableHttpUrl(explicitUrl)
+        ? fallbackUrl
+        : explicitUrl
+      : fallbackUrl;
   const claimedProfileIdentities = sharedUrls.length > 1 ? sharedUrls : undefined;
   return {
     profile,
     identity,
     ...(identityKind ? { identityKind } : {}),
-    ...(nonHttpGraphId ? { graphId: nonHttpGraphId } : {}),
     ...(profileIdentity ? { profileIdentity } : {}),
     ...(claimedProfileIdentities ? { claimedProfileIdentities } : {}),
     primary,
