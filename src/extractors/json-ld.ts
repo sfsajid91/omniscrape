@@ -26,6 +26,7 @@ type IndexedEntity = {
   path: string;
   fieldPaths?: Record<string, string>;
   inLiveBlogUpdate?: boolean;
+  inItemList?: boolean;
 };
 type PersonUrlInfo = {
   sharedUrls: string[];
@@ -89,7 +90,7 @@ function cleanJsonLdText(raw: string): string {
   return cleaned;
 }
 
-type WalkEntry = { value: unknown; path: string; depth: number; inLiveBlogUpdate: boolean };
+type WalkEntry = { value: unknown; path: string; depth: number; inLiveBlogUpdate: boolean; inItemList: boolean };
 
 export function extractJsonLd(context: PageContext): JsonLdResult {
   const result = emptyExtraction();
@@ -119,7 +120,9 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         .slice(0, MAX_ARRAY_ITEMS)
         .forEach((_, index) => rootPaths.add(`${script.path}.@graph[${index}]`));
     }
-    const stack: WalkEntry[] = [{ value: parsed, path: script.path, depth: 0, inLiveBlogUpdate: false }];
+    const stack: WalkEntry[] = [
+      { value: parsed, path: script.path, depth: 0, inLiveBlogUpdate: false, inItemList: false },
+    ];
     while (stack.length) {
       const current = stack.pop()!;
       if (++nodeCount > context.limits.maxDecodeNodes || entities.length >= MAX_ENTITIES) {
@@ -141,6 +144,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
             path: `${current.path}[${i}]`,
             depth: current.depth + 1,
             inLiveBlogUpdate: current.inLiveBlogUpdate,
+            inItemList: current.inItemList,
           });
         continue;
       }
@@ -150,6 +154,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         value: obj,
         path: current.path,
         ...(current.inLiveBlogUpdate ? { inLiveBlogUpdate: true } : {}),
+        ...(current.inItemList ? { inItemList: true } : {}),
       };
       if (typeof obj["@id"] === "string") {
         const id = resolveId(obj["@id"], context, script.path);
@@ -173,6 +178,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           path: `${current.path}.${key}`,
           depth: current.depth + 1,
           inLiveBlogUpdate: current.inLiveBlogUpdate || key === "liveBlogUpdate",
+          inItemList: current.inItemList || key === "itemListElement",
         });
       }
     }
@@ -430,9 +436,13 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
     let firstGiven: { value: string; sourcePath: string } | undefined;
     let firstFamily: { value: string; sourcePath: string } | undefined;
     for (const frag of rawFragments) {
-      for (const t of schemaTypes(frag.value["@type"])) typesSet.add(t);
-      const rawOrgName = stripHtml(frag.value.name);
-      if (rawOrgName) orgNames.push(normalizeLabel(rawOrgName));
+      const fragTypes = schemaTypes(frag.value["@type"]);
+      for (const t of fragTypes) typesSet.add(t);
+      if (fragTypes.size === 0 || fragTypes.has("Organization") || fragTypes.has("NewsMediaOrganization")) {
+        const rawOrgName = stripHtml(frag.value.name);
+        if (rawOrgName) orgNames.push(normalizeLabel(rawOrgName));
+      }
+      if (!isRelatedPerson(frag)) continue;
       const directPersonName = personName(frag.value.name);
       if (directPersonName) {
         personNames.push({
@@ -441,13 +451,7 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         });
       }
       const given = stripHtml(frag.value.givenName);
-      if (given && personName(given) && !firstGiven) {
-        firstGiven = { value: given, sourcePath: frag.fieldPaths?.givenName ?? `${frag.path}.givenName` };
-      }
       const family = stripHtml(frag.value.familyName);
-      if (family && personName(family) && !firstFamily) {
-        firstFamily = { value: family, sourcePath: frag.fieldPaths?.familyName ?? `${frag.path}.familyName` };
-      }
       if (!directPersonName && (given || family)) {
         const fragFull = personName([given, family].filter(Boolean).join(" "));
         if (fragFull) {
@@ -457,14 +461,25 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
               ? (frag.fieldPaths?.givenName ?? `${frag.path}.givenName`)
               : (frag.fieldPaths?.familyName ?? `${frag.path}.familyName`),
           };
-          if (given && family) pairPersonNames.push(entryName);
-          else singlePartPersonNames.push(entryName);
+          if (given && family) {
+            pairPersonNames.push(entryName);
+          } else {
+            singlePartPersonNames.push(entryName);
+            if (given && !firstGiven) {
+              firstGiven = { value: given, sourcePath: frag.fieldPaths?.givenName ?? `${frag.path}.givenName` };
+            } else if (family && !firstFamily) {
+              firstFamily = { value: family, sourcePath: frag.fieldPaths?.familyName ?? `${frag.path}.familyName` };
+            }
+          }
         }
       }
     }
     if (personNames.length === 0) {
       personNames.push(...pairPersonNames);
-      const combined = firstGiven && firstFamily ? personName(`${firstGiven.value} ${firstFamily.value}`) : undefined;
+      const combined =
+        firstGiven && firstFamily && normalizeLabel(firstGiven.value) !== normalizeLabel(firstFamily.value)
+          ? personName(`${firstGiven.value} ${firstFamily.value}`)
+          : undefined;
       if (combined) {
         personNames.push({
           normalized: normalizeLabel(combined),
@@ -540,11 +555,26 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
     const rawItemId = text(item.value["@id"]);
     const resolvedItemId = rawItemId ? resolveId(rawItemId, context, scriptPathOf(item.path)) : undefined;
     if (isArticleType(types) || (resolvedItemId && articleGroupIds.has(resolvedItemId))) continue;
+    const itemFragments = resolvedItemId ? (references.get(resolvedItemId) ?? [item]) : [item];
+    const explicitItemUrls: string[] = [];
+    const itemIdUrls: string[] = [];
+    for (const frag of itemFragments) {
+      const fragUrl = httpUrl(frag.value.url, context.baseUrl);
+      if (fragUrl) explicitItemUrls.push(fragUrl);
+      const fragIdUrl = httpIdUrl(frag.value["@id"], context.baseUrl);
+      if (fragIdUrl) itemIdUrls.push(fragIdUrl);
+    }
+    const isExternalRoleContainer =
+      explicitItemUrls.length > 0
+        ? !explicitItemUrls.some((url) => isPageScopeUrl(url, context))
+        : item.inItemList === true ||
+          (itemIdUrls.length > 0 && !itemIdUrls.some((url) => isPageScopeUrl(url, context)));
+    const targetRoleSet = isExternalRoleContainer ? listedArticleRolePersonKeys : nonAuthorRolePersonKeys;
     for (const roleField of ["reviewedBy", "editor"] as const) {
       if (item.value[roleField] !== undefined) {
         for (const linked of getLinked(item.value[roleField], `${item.path}.${roleField}`)) {
           if (isRelatedPerson(linked)) {
-            nonAuthorRolePersonKeys.add(entityKey(linked.value, linked.path, context));
+            targetRoleSet.add(entityKey(linked.value, linked.path, context));
           }
         }
       }
@@ -556,38 +586,45 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
     const types = schemaTypes(entity["@type"]);
     const rawEntryId = text(entity["@id"]);
     const resolvedEntryId = rawEntryId ? resolveId(rawEntryId, context, scriptPathOf(entry.path)) : undefined;
-    if (isProfileWebPageType(types) && rootPaths.has(entry.path) && !subordinateLiveBlogPaths.has(entry.path)) {
+    if (isProfileWebPageType(types) && !subordinateLiveBlogPaths.has(entry.path)) {
       const resolvedWebPageId = resolvedEntryId;
       if (!resolvedWebPageId || !seenWebPageIds.has(resolvedWebPageId)) {
-        if (resolvedWebPageId) seenWebPageIds.add(resolvedWebPageId);
         const rawWebPageFragments = resolvedWebPageId ? (references.get(resolvedWebPageId) ?? [entry]) : [entry];
-        const webPageFragments = resolvedWebPageId ? resolveReferences(resolvedWebPageId) : [entry];
-        const hasDisqualifiedWebPageType = rawWebPageFragments.some((fragment) => {
-          const fragTypes = schemaTypes(fragment.value["@type"]);
-          return fragTypes.has("ProfilePage") || fragTypes.has("CollectionPage") || fragTypes.has("SearchResultsPage");
-        });
-        if (!hasDisqualifiedWebPageType) {
-          const explicitWebPageUrls: string[] = [];
-          const webPageIdUrls: string[] = [];
-          for (const fragment of rawWebPageFragments) {
-            const fragUrl = httpUrl(fragment.value.url, context.baseUrl);
-            if (fragUrl) explicitWebPageUrls.push(fragUrl);
-            const fragIdUrl = httpIdUrl(fragment.value["@id"], context.baseUrl);
-            if (fragIdUrl) webPageIdUrls.push(fragIdUrl);
-          }
-          const currentWebPage =
-            explicitWebPageUrls.length > 0
-              ? explicitWebPageUrls.every((url) => isPageScopeUrl(url, context))
-              : webPageIdUrls.length > 0
-                ? webPageIdUrls.every((url) => isPageScopeUrl(url, context))
-                : true;
-          if (currentWebPage) {
-            for (const fragment of webPageFragments) {
-              if (!rootPaths.has(fragment.path) || subordinateLiveBlogPaths.has(fragment.path)) continue;
-              for (const linked of getLinked(fragment.value.mainEntity, `${fragment.path}.mainEntity`)) {
-                if (isRelatedPerson(linked)) {
-                  profileRootPaths.add(linked.path);
-                  webPageMainEntityKeys.add(entityKey(linked.value, linked.path, context));
+        const hasRootWebPageFragment = rawWebPageFragments.some(
+          (fragment) => rootPaths.has(fragment.path) && !subordinateLiveBlogPaths.has(fragment.path),
+        );
+        if (hasRootWebPageFragment) {
+          if (resolvedWebPageId) seenWebPageIds.add(resolvedWebPageId);
+          const webPageFragments = resolvedWebPageId ? resolveReferences(resolvedWebPageId) : [entry];
+          const hasDisqualifiedWebPageType = rawWebPageFragments.some((fragment) => {
+            const fragTypes = schemaTypes(fragment.value["@type"]);
+            return (
+              fragTypes.has("ProfilePage") || fragTypes.has("CollectionPage") || fragTypes.has("SearchResultsPage")
+            );
+          });
+          if (!hasDisqualifiedWebPageType) {
+            const explicitWebPageUrls: string[] = [];
+            const webPageIdUrls: string[] = [];
+            for (const fragment of rawWebPageFragments) {
+              const fragUrl = httpUrl(fragment.value.url, context.baseUrl);
+              if (fragUrl) explicitWebPageUrls.push(fragUrl);
+              const fragIdUrl = httpIdUrl(fragment.value["@id"], context.baseUrl);
+              if (fragIdUrl) webPageIdUrls.push(fragIdUrl);
+            }
+            const currentWebPage =
+              explicitWebPageUrls.length > 0
+                ? explicitWebPageUrls.every((url) => isPageScopeUrl(url, context))
+                : webPageIdUrls.length > 0
+                  ? webPageIdUrls.every((url) => isPageScopeUrl(url, context))
+                  : true;
+            if (currentWebPage) {
+              for (const fragment of webPageFragments) {
+                if (!rootPaths.has(fragment.path) || subordinateLiveBlogPaths.has(fragment.path)) continue;
+                for (const linked of getLinked(fragment.value.mainEntity, `${fragment.path}.mainEntity`)) {
+                  if (isRelatedPerson(linked)) {
+                    profileRootPaths.add(linked.path);
+                    webPageMainEntityKeys.add(entityKey(linked.value, linked.path, context));
+                  }
                 }
               }
             }
@@ -1352,6 +1389,8 @@ function addRelatedPublisher(
       return types.has("Organization") || types.has("NewsMediaOrganization");
     });
     if (!isOrg) continue;
+    const linkedTypes = schemaTypes(linked.value["@type"]);
+    if (linkedTypes.size > 0 && !linkedTypes.has("Organization") && !linkedTypes.has("NewsMediaOrganization")) continue;
     const name = stripHtml(linked.value.name);
     const sourcePath = linked.fieldPaths?.name ?? `${linked.path}.name`;
     if (name)

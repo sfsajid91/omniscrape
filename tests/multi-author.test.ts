@@ -4341,5 +4341,223 @@ describe("confirmed authors array", () => {
       }),
     });
     expect(untypedContainerReviewer.author.name).toBe("Unknown Author");
+
+    // Non-Person fragments sharing @id neither cause false-positive publisher quarantine nor suppress real publisher matches
+    const sharedIdProfilePageNoFalsePubMatch = parseHtml({
+      pageUrl: "https://example.com/authors/alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "ProfilePage",
+            "@id": "https://example.com/authors/alice",
+            name: "Daily News",
+            mainEntity: { "@id": "https://example.com/authors/alice" },
+          },
+          {
+            "@type": "Person",
+            "@id": "https://example.com/authors/alice",
+            name: "Alice Reporter",
+            url: "https://example.com/authors/alice",
+          },
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/story-1",
+            headline: "Story 1",
+            publisher: { "@type": "Organization", name: "Daily News" },
+            author: { "@id": "https://example.com/authors/alice" },
+          },
+        ],
+      }),
+    });
+    expect(sharedIdProfilePageNoFalsePubMatch.author.name).toBe("Alice Reporter");
+    expect(sharedIdProfilePageNoFalsePubMatch.issues).toEqual([]);
+
+    for (const nonPersonFrag of [
+      { "@type": "WebPage", "@id": "#p", name: "Author Page" },
+      { "@type": "Thing", "@id": "#p", familyName: "Other" },
+    ]) {
+      const sharedIdNonPersonNoSuppression = parseHtml({
+        pageUrl: "https://example.com/authors/daily-news",
+        html: ld({
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "NewsArticle",
+              url: "https://example.com/authors/daily-news",
+              headline: "S1",
+              publisher: { "@type": "Organization", name: "Daily News" },
+              author: { "@id": "#p" },
+            },
+            { "@type": "Person", "@id": "#p", givenName: "Daily News" },
+            nonPersonFrag,
+          ],
+        }),
+      });
+      expect(sharedIdNonPersonNoSuppression.author.name).toBe("Unknown Author");
+      expect(sharedIdNonPersonNoSuppression.issues[0]?.sourcePath).toBe("script[0].@graph[1].givenName");
+    }
+
+    // Oversized givenName+familyName pair or identical single-part given/family does not suppress publisher-match quarantine
+    for (const [pubName, frags, expectedPath] of [
+      [
+        "News",
+        [
+          { "@type": "Person", "@id": "#p", familyName: "News" },
+          { "@id": "#p", givenName: "Daily", familyName: "x".repeat(116) },
+        ],
+        "script[0].@graph[1].familyName",
+      ],
+      [
+        "Daily",
+        [
+          { "@type": "Person", "@id": "#p", givenName: "Daily" },
+          { "@id": "#p", givenName: "x".repeat(116), familyName: "News" },
+        ],
+        "script[0].@graph[1].givenName",
+      ],
+      [
+        "Alice",
+        [
+          { "@type": "Person", "@id": "#p", givenName: "Alice" },
+          { "@id": "#p", familyName: "Alice" },
+        ],
+        "script[0].@graph[1].givenName",
+      ],
+    ] as const) {
+      const res = parseHtml({
+        pageUrl: `https://example.com/authors/${pubName.toLowerCase()}`,
+        html: ld({
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "NewsArticle",
+              url: `https://example.com/authors/${pubName.toLowerCase()}`,
+              headline: "S1",
+              publisher: { "@type": "Organization", name: pubName },
+              author: { "@id": "#p" },
+            },
+            ...frags,
+          ],
+        }),
+      });
+      expect(res.author.name).toBe("Unknown Author");
+      expect(res.issues[0]?.sourcePath).toBe(expectedPath);
+    }
+
+    // External listed ItemList and non-current WebPage editors do not block the editor's own author profile, while current-page and non-profile roles stay blocked
+    const itemListEditorOnProfile = parseHtml({
+      pageUrl: "https://example.com/authors/alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "Person", "@id": "#alice", name: "Alice Editor", url: "https://example.com/authors/alice" },
+          {
+            "@type": "ItemList",
+            itemListElement: [
+              {
+                "@type": "ListItem",
+                position: 1,
+                item: {
+                  headline: "Story Alice Edited",
+                  url: "https://example.com/story-1",
+                  editor: { "@id": "#alice" },
+                },
+              },
+            ],
+          },
+        ],
+      }),
+    });
+    expect(itemListEditorOnProfile.author.name).toBe("Alice Editor");
+    expect(itemListEditorOnProfile.articles).toHaveLength(1);
+
+    const itemListEditorOnNonProfile = parseHtml({
+      pageUrl: "https://example.com/story-2",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "Person", "@id": "#alice", name: "Alice Editor", url: "https://example.com/story-2" },
+          {
+            "@type": "ItemList",
+            itemListElement: [
+              {
+                "@type": "ListItem",
+                position: 1,
+                item: {
+                  headline: "Story Alice Edited",
+                  url: "https://example.com/story-1",
+                  editor: { "@id": "#alice" },
+                },
+              },
+            ],
+          },
+        ],
+      }),
+    });
+    expect(itemListEditorOnNonProfile.author.name).toBe("Unknown Author");
+
+    const nonCurrentWebPageEditorOnProfile = parseHtml({
+      pageUrl: "https://example.com/authors/alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "Person", "@id": "#alice", name: "Alice Editor", url: "https://example.com/authors/alice" },
+          { "@type": "WebPage", url: "https://example.com/other-story", editor: { "@id": "#alice" } },
+        ],
+      }),
+    });
+    expect(nonCurrentWebPageEditorOnProfile.author.name).toBe("Alice Editor");
+
+    const currentWebPageEditorOnProfile = parseHtml({
+      pageUrl: "https://example.com/authors/alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "Person", "@id": "#alice", name: "Alice Editor", url: "https://example.com/authors/alice" },
+          { "@type": "WebPage", url: "https://example.com/authors/alice", editor: { "@id": "#alice" } },
+        ],
+      }),
+    });
+    expect(currentWebPageEditorOnProfile.author.name).toBe("Unknown Author");
+
+    // Split WebPage typed on a nested fragment still recognizes root mainEntity on the current page
+    const splitWebPageNestedType = parseHtml({
+      pageUrl: "https://example.com/about-alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@id": "#page", url: "https://example.com/about-alice", mainEntity: { "@id": "#alice" } },
+          {
+            "@type": "Person",
+            "@id": "#alice",
+            name: "Alice Reporter",
+            mainEntityOfPage: { "@type": "WebPage", "@id": "#page" },
+          },
+        ],
+      }),
+    });
+    expect(splitWebPageNestedType.author.name).toBe("Alice Reporter");
+
+    // Organization sharing @id with WebSite does not emit WebSite.name as editorial.publisher
+    const orgSharedIdWithWebSite = parseHtml({
+      pageUrl: "https://example.com/story-1",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/story-1",
+            headline: "Story 1",
+            publisher: { "@id": "#site" },
+            author: { "@type": "Person", name: "Alice Reporter" },
+          },
+          { "@type": "Organization", "@id": "#site", name: "Daily News" },
+          { "@type": "WebSite", "@id": "#site", name: "Daily News Homepage" },
+        ],
+      }),
+    });
+    expect(orgSharedIdWithWebSite.editorial.publisher).toBe("Daily News");
+    expect(orgSharedIdWithWebSite.review).toEqual([]);
   });
 });
