@@ -1,5 +1,5 @@
 import type { PageContext, ParserElement } from "../core/context";
-import { elementPath, isPageScopeUrl } from "../core/context";
+import { elementPath, isPageScopeUrl, normalizedPageScopeUrl } from "../core/context";
 import {
   type ArticleCandidate,
   type AuthorCandidate,
@@ -1109,7 +1109,13 @@ function authorsFromScope(
     const headingLink = profileHeading.closest("a[href]") ?? profileHeading.querySelector("a[href]");
     const headingUrl = httpUrl(headingLink?.getAttribute("href"), context.baseUrl);
     if (headingUrl && isPageScopeUrl(headingUrl, context)) {
-      linkedProfile = { url: headingUrl, sourcePath: `${elementPath(headingLink!)}@href` };
+      const cleanHeadingUrl =
+        comparableHttpUrl(headingUrl) === normalizedPageScopeUrl(headingUrl)
+          ? headingUrl
+          : normalizedPageScopeUrl(headingUrl);
+      if (cleanHeadingUrl) {
+        linkedProfile = { url: cleanHeadingUrl, sourcePath: `${elementPath(headingLink!)}@href` };
+      }
     }
   }
   const identity = linkedProfile?.url ?? (pageProfileScope ? context.pageUrl : undefined);

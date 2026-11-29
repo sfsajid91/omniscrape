@@ -992,6 +992,7 @@ function resolveAuthors(
       }
     }
     const seenProfileClaims = new Set<string>();
+    const seenIndividualUrls = new Set<string>();
     const cmsSlugClaims = new Set<string>();
     const urlSlugClaims = new Set<string>();
     for (const member of members) {
@@ -1004,6 +1005,22 @@ function resolveAuthors(
         if (url !== id && seenIds.has(url)) return true;
         if (isIndividualProfileUrl(url, context, allowPageUrl)) {
           hasIndividualClaimedUrl = true;
+          const exactUrls = new Set<string>();
+          if (member.profileIdentity && comparableHttpUrl(member.profileIdentity) === url) {
+            const exact = comparableHttpUrl(member.profileIdentity, { preserveFragment: true });
+            if (exact) exactUrls.add(exact);
+          }
+          for (const claimed of member.claimedProfileIdentities ?? []) {
+            if (comparableHttpUrl(claimed) === url) {
+              const exact = comparableHttpUrl(claimed, { preserveFragment: true });
+              if (exact) exactUrls.add(exact);
+            }
+          }
+          if (exactUrls.size === 0) exactUrls.add(url);
+          for (const exactUrl of exactUrls) {
+            if (seenIndividualUrls.has(exactUrl)) return true;
+            seenIndividualUrls.add(exactUrl);
+          }
           if (name) {
             const claimKey = `${url}\0${name}`;
             if (seenProfileClaims.has(claimKey)) return true;

@@ -1,4 +1,4 @@
-import { isIndividualProfileUrl, isPageScopeUrl, type PageContext } from "../core/context";
+import { isIndividualProfileUrl, isPageScopeUrl, isSameHostSiteRootUrl, type PageContext } from "../core/context";
 import type { ArticleCandidate, AuthorCandidate, ExtractedData, ValueEvidence } from "../core/evidence";
 import { emptyExtraction } from "../core/evidence";
 import type { AuthorProfile } from "../types";
@@ -364,16 +364,24 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
   const groupMatchesCurrentPageUrl = (entry: IndexedEntity, resolvedId?: string): boolean => {
     const rawFrags = resolvedId ? (references.get(resolvedId) ?? [entry]) : [entry];
     let hasExplicitUrl = false;
+    let hasUnparsedExplicitUrl = false;
     const explicitUrls: string[] = [];
     const fragmentlessIdUrls: string[] = [];
     for (const frag of rawFrags) {
-      if (hasExplicitUrlValue(frag.value.url)) hasExplicitUrl = true;
-      const fragUrl = httpUrl(frag.value.url, context.baseUrl);
-      if (fragUrl) explicitUrls.push(fragUrl);
+      if (hasExplicitUrlValue(frag.value.url)) {
+        hasExplicitUrl = true;
+        const fragUrl = httpUrl(frag.value.url, context.baseUrl);
+        if (fragUrl) explicitUrls.push(fragUrl);
+        else hasUnparsedExplicitUrl = true;
+      }
       const fragIdUrl = httpIdUrl(frag.value["@id"], context.baseUrl);
       if (fragIdUrl && !hasUrlFragment(fragIdUrl)) fragmentlessIdUrls.push(fragIdUrl);
     }
-    if (hasExplicitUrl) return explicitUrls.length > 0 && explicitUrls.every((url) => isPageScopeUrl(url, context));
+    if (hasExplicitUrl) {
+      return (
+        !hasUnparsedExplicitUrl && explicitUrls.length > 0 && explicitUrls.every((url) => isPageScopeUrl(url, context))
+      );
+    }
     if (fragmentlessIdUrls.length > 0) return fragmentlessIdUrls.every((url) => isPageScopeUrl(url, context));
     return false;
   };
@@ -665,11 +673,15 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
     if (isArticleType(types) || (resolvedItemId && articleGroupIds.has(resolvedItemId))) continue;
     const itemFragments = resolvedItemId ? (references.get(resolvedItemId) ?? [item]) : [item];
     const directItemUrls: string[] = [];
+    let hasUnparsedDirectUrl = false;
     const fallbackItemUrls: string[] = [];
     const itemIdUrls: string[] = [];
     for (const frag of itemFragments) {
-      const fragUrl = httpUrl(frag.value.url, context.baseUrl);
-      if (fragUrl) directItemUrls.push(fragUrl);
+      if (hasExplicitUrlValue(frag.value.url)) {
+        const fragUrl = httpUrl(frag.value.url, context.baseUrl);
+        if (fragUrl) directItemUrls.push(fragUrl);
+        else hasUnparsedDirectUrl = true;
+      }
       const rawMainList = Array.isArray(frag.value.mainEntityOfPage)
         ? frag.value.mainEntityOfPage.slice(0, MAX_ARRAY_ITEMS)
         : frag.value.mainEntityOfPage !== undefined && frag.value.mainEntityOfPage !== null
@@ -724,11 +736,15 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
     const hasFragmentlessPageId = itemIdUrls.some((url) => !hasUrlFragment(url) && isPageScopeUrl(url, context));
     const inItemList = itemFragments.some(isInNonBreadcrumbItemList);
     const isExternalRoleContainer =
-      effectiveItemUrls.length > 0
-        ? !effectiveItemUrls.some((url) => isPageScopeUrl(url, context))
-        : hasFragmentlessPageId
-          ? false
-          : inItemList || (itemIdUrls.length > 0 && !itemIdUrls.some((url) => isPageScopeUrl(url, context)));
+      directItemUrls.length > 0
+        ? !directItemUrls.some((url) => isPageScopeUrl(url, context))
+        : hasUnparsedDirectUrl
+          ? true
+          : effectiveItemUrls.length > 0
+            ? !effectiveItemUrls.some((url) => isPageScopeUrl(url, context))
+            : hasFragmentlessPageId
+              ? false
+              : inItemList || (itemIdUrls.length > 0 && !itemIdUrls.some((url) => isPageScopeUrl(url, context)));
     const targetRoleSet = isExternalRoleContainer ? listedArticleRolePersonKeys : nonAuthorRolePersonKeys;
     for (const roleField of ["reviewedBy", "editor"] as const) {
       if (item.value[roleField] !== undefined) {
@@ -773,17 +789,23 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           });
           if (!hasDisqualifiedWebPageType) {
             let hasExplicitWebPageUrl = false;
+            let hasUnparsedWebPageUrl = false;
             const explicitWebPageUrls: string[] = [];
             const webPageIdUrls: string[] = [];
             for (const fragment of rawWebPageFragments) {
-              if (hasExplicitUrlValue(fragment.value.url)) hasExplicitWebPageUrl = true;
-              const fragUrl = httpUrl(fragment.value.url, context.baseUrl);
-              if (fragUrl) explicitWebPageUrls.push(fragUrl);
+              if (hasExplicitUrlValue(fragment.value.url)) {
+                hasExplicitWebPageUrl = true;
+                const fragUrl = httpUrl(fragment.value.url, context.baseUrl);
+                if (fragUrl) explicitWebPageUrls.push(fragUrl);
+                else hasUnparsedWebPageUrl = true;
+              }
               const fragIdUrl = httpIdUrl(fragment.value["@id"], context.baseUrl);
               if (fragIdUrl) webPageIdUrls.push(fragIdUrl);
             }
             const currentWebPage = hasExplicitWebPageUrl
-              ? explicitWebPageUrls.length > 0 && explicitWebPageUrls.every((url) => isPageScopeUrl(url, context))
+              ? !hasUnparsedWebPageUrl &&
+                explicitWebPageUrls.length > 0 &&
+                explicitWebPageUrls.every((url) => isPageScopeUrl(url, context))
               : webPageIdUrls.length > 0
                 ? webPageIdUrls.every((url) => isPageScopeUrl(url, context))
                 : true;
@@ -935,6 +957,12 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
       const anyFragmentHasUrl = fragments.some(
         (fragment) => isRelatedPerson(fragment) && hasExplicitUrlValue(fragment.value.url),
       );
+      const anyFragmentHasUnparsedUrl = fragments.some(
+        (fragment) =>
+          isRelatedPerson(fragment) &&
+          hasExplicitUrlValue(fragment.value.url) &&
+          !httpUrl(fragment.value.url, context.baseUrl),
+      );
       const anyFragmentHasIndividualUrl = fragments.some((fragment) => {
         if (!isRelatedPerson(fragment)) return false;
         const url = httpUrl(fragment.value.url, context.baseUrl);
@@ -946,12 +974,13 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         return (
           !!idUrl &&
           !isPageScopeUrl(idUrl, context) &&
-          (!hasUrlFragment(idUrl) || isIndividualProfileUrl(idUrl, context, false))
+          !(hasUrlFragment(idUrl) && isSameHostSiteRootUrl(idUrl, context))
         );
       });
       const rootIdMatchesPage =
         !hasCurrentArticle &&
         !anyFragmentHasIndividualUrl &&
+        !anyFragmentHasUnparsedUrl &&
         fragments.some(
           (fragment) =>
             isRelatedPerson(fragment) &&

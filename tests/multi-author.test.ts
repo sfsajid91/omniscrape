@@ -5387,5 +5387,134 @@ describe("confirmed authors array", () => {
       expect(res.author.email).toBe("alice@example.org");
       expect(res.review).toEqual([]);
     }
+
+    // Parameterized or paginated profile heading links normalize cleanly without breaking JSON-LD reconciliation
+    for (const [pageUrl, href] of [
+      ["https://example.com/authors/alice", "https://example.com/authors/alice?sort=recent"],
+      ["https://example.com/authors/alice", "https://example.com/authors/alice?page=1"],
+      ["https://example.com/authors/alice", "https://example.com/authors/alice/page/1"],
+      ["https://example.com/authors/alice?sort=oldest", "https://example.com/authors/alice?sort=recent"],
+    ] as const) {
+      const res = parseHtml({
+        pageUrl,
+        html: `<main class="author-profile"><h1><a href="${href}">Alice Reporter</a></h1></main>${ld({
+          "@context": "https://schema.org",
+          "@type": "ProfilePage",
+          mainEntity: {
+            "@type": "Person",
+            name: "Alice Reporter",
+            url: "https://example.com/authors/alice",
+            email: "alice@example.org",
+          },
+        })}`,
+      });
+      expect(res.author.name).toBe("Alice Reporter");
+      expect(res.author.email).toBe("alice@example.org");
+      expect(res.review).toEqual([]);
+    }
+
+    // Collective-directory and cross-origin fragmented @ids do not bypass anyFragmentHasNonPageIdUrl
+    for (const id of [
+      "https://example.com/authors#bob",
+      "https://example.com/staff#bob",
+      "https://other.example/team#bob",
+      "https://other.example/#/schema/person/1",
+    ]) {
+      const res = parseHtml({
+        pageUrl: "https://example.com/authors/alice",
+        html: ld({
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "NewsArticle",
+              url: "https://example.com/stories/bob-story",
+              headline: "Bob Story",
+              author: { "@id": id },
+            },
+            { "@type": "Person", "@id": id, name: "Bob Other" },
+          ],
+        }),
+      });
+      expect(res.author.name).toBe("Unknown Author");
+    }
+
+    // Non-string and non-HTTP url values block rootIdMatchesPage, split WebPage, and external role containers
+    for (const url of [
+      ["https://example.com/authors/bob"],
+      { "@id": "https://example.com/authors/bob" },
+      "mailto:bob@example.com",
+    ]) {
+      const r = parseHtml({
+        pageUrl: "https://example.com/authors/alice",
+        html: ld({
+          "@context": "https://schema.org",
+          "@type": "Person",
+          "@id": "https://example.com/authors/alice",
+          name: "Bob Other",
+          url,
+        }),
+      });
+      expect(r.author.name).toBe("Unknown Author");
+    }
+
+    const splitWebPageUnparsedUrl = parseHtml({
+      pageUrl: "https://example.com/stories/story-1",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebPage",
+            "@id": "#wp",
+            url: "https://example.com/stories/story-1",
+            mainEntity: { "@type": "Person", name: "Other Person" },
+          },
+          { "@id": "#wp", url: ["https://example.com/other-page"] },
+        ],
+      }),
+    });
+    expect(splitWebPageUnparsedUrl.author.name).toBe("Unknown Author");
+
+    const externalWorkArrayUrl = parseHtml({
+      pageUrl: "https://example.com/stories/story-1",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "CreativeWork", url: ["https://example.com/other-work"], author: { "@id": "#bob" } },
+          { "@type": "Person", "@id": "#bob", name: "Bob Other" },
+        ],
+      }),
+    });
+    expect(externalWorkArrayUrl.author.name).toBe("Unknown Author");
+
+    // Differently-named co-authors with distinct @ids sharing a fragmentless individual profile URL are quarantined, while distinct fragment anchors stay allowed
+    const sharedProfileCoAuthorsWithIds = parseHtml({
+      pageUrl: "https://example.com/stories/story-1",
+      html: ld({
+        "@context": "https://schema.org",
+        "@type": "NewsArticle",
+        url: "https://example.com/stories/story-1",
+        headline: "Joint Report",
+        author: [
+          { "@type": "Person", "@id": "#a1", name: "Alice Smith", url: "https://example.com/authors/shared" },
+          { "@type": "Person", "@id": "#a2", name: "Bob Jones", url: "https://example.com/authors/shared" },
+        ],
+      }),
+    });
+    expect(sharedProfileCoAuthorsWithIds.authors).toEqual([]);
+
+    const distinctFragmentCoAuthorsWithIds = parseHtml({
+      pageUrl: "https://example.com/stories/story-1",
+      html: ld({
+        "@context": "https://schema.org",
+        "@type": "NewsArticle",
+        url: "https://example.com/stories/story-1",
+        headline: "Joint Report",
+        author: [
+          { "@type": "Person", "@id": "#a1", name: "Alice Smith", url: "https://example.com/about#alice" },
+          { "@type": "Person", "@id": "#a2", name: "Bob Jones", url: "https://example.com/about#bob" },
+        ],
+      }),
+    });
+    expect(distinctFragmentCoAuthorsWithIds.authors.map((a) => a.name)).toEqual(["Alice Smith", "Bob Jones"]);
   });
 });

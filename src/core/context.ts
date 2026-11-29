@@ -249,9 +249,20 @@ function getPageScope(context: PageContext): PageScope {
   return scope;
 }
 
+export function normalizedPageScopeUrl(url: string): string | undefined {
+  return normalizePageScopeUrl(url)?.normalized;
+}
+
 export function isPageScopeUrl(url: string, context: PageContext): boolean {
   const info = normalizePageScopeUrl(url);
   return !!info && getPageScope(context).pageUrls.has(info.normalized);
+}
+
+export function isSameHostSiteRootUrl(url: string, context: PageContext): boolean {
+  const info = normalizePageScopeUrl(url);
+  return (
+    !!info && info.segments.length === 0 && !info.hasRoutingQuery && getPageScope(context).pageHosts.has(info.host)
+  );
 }
 
 export function isIndividualProfileUrl(url: string, context: PageContext, allowPageUrl = false): boolean {
