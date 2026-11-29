@@ -981,6 +981,13 @@ function resolveAuthors(
     ),
   );
   const hasConflictingExactIdentity = (members: AuthorCandidate[]): boolean => {
+    const normalizedExactHttpUrl = (raw: string): string | undefined => {
+      const base = comparableProfileUrl(raw);
+      if (!base) return undefined;
+      const hashIndex = raw.indexOf("#");
+      const fragment = hashIndex >= 0 ? raw.slice(hashIndex + 1) : "";
+      return fragment ? `${base}#${fragment}` : base;
+    };
     const seenIds = new Set<string>();
     const seenNamedIds = new Set<string>();
     const seenCms = new Set<string>();
@@ -988,9 +995,7 @@ function resolveAuthors(
       const id = candidateIdentity(member);
       if (id) {
         const normalizedId =
-          member.identityKind === "jsonld-id" && /^https?:\/\//i.test(id) && !id.includes("#")
-            ? (comparableProfileUrl(id) ?? id)
-            : id;
+          member.identityKind === "jsonld-id" && /^https?:\/\//i.test(id) ? (normalizedExactHttpUrl(id) ?? id) : id;
         if (seenIds.has(id) || (normalizedId !== id && seenIds.has(normalizedId))) return true;
         seenIds.add(id);
         seenIds.add(normalizedId);
@@ -1013,9 +1018,7 @@ function resolveAuthors(
     for (const member of members) {
       const id = candidateIdentity(member);
       const normalizedMemberId =
-        member.identityKind === "jsonld-id" && id && /^https?:\/\//i.test(id) && !id.includes("#")
-          ? (comparableProfileUrl(id) ?? id)
-          : id;
+        member.identityKind === "jsonld-id" && id && /^https?:\/\//i.test(id) ? (normalizedExactHttpUrl(id) ?? id) : id;
       const name = member.profile.name ? normalizeName(member.profile.name) : undefined;
       const allowPageUrl = member.evidence.name?.scope === "profile" || isAuthorProfileUrl(context.pageUrl);
       const claimedUrls = matches.claimedUrls(member);
@@ -1026,16 +1029,15 @@ function resolveAuthors(
           hasIndividualClaimedUrl = true;
           const exactUrls = new Set<string>();
           const addExactRaw = (raw: string) => {
-            const base = comparableProfileUrl(raw);
-            if (base !== url) return;
-            const hashIndex = raw.indexOf("#");
-            const fragment = hashIndex >= 0 ? raw.slice(hashIndex + 1) : "";
-            exactUrls.add(fragment ? `${base}#${fragment}` : base);
+            if (comparableProfileUrl(raw) !== url) return;
+            const exact = normalizedExactHttpUrl(raw);
+            if (exact) exactUrls.add(exact);
           };
           if (member.profileIdentity) addExactRaw(member.profileIdentity);
           for (const claimed of member.claimedProfileIdentities ?? []) addExactRaw(claimed);
           if (exactUrls.size === 0) exactUrls.add(url);
           for (const exactUrl of exactUrls) {
+            if (exactUrl !== id && exactUrl !== normalizedMemberId && seenIds.has(exactUrl)) return true;
             if (seenIndividualUrls.has(exactUrl)) return true;
             seenIndividualUrls.add(exactUrl);
           }

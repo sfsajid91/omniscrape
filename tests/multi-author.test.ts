@@ -5802,5 +5802,91 @@ describe("confirmed authors array", () => {
       }),
     });
     expect(paginatedIdNoSelfConflict.authors.map((a) => a.name)).toEqual(["Alice Smith", "Bob Jones"]);
+
+    // Fragmented HTTP @ids collide against exact claimed url#fragment and paginated @id#fragment variants
+    for (const authors of [
+      [
+        {
+          "@type": "Person",
+          "@id": "https://example.com/authors/shared#alice",
+          name: "Alice Smith",
+          url: "https://example.com/authors/alice",
+        },
+        { "@type": "Person", "@id": "#a2", name: "Bob Jones", url: "https://example.com/authors/shared#alice" },
+      ],
+      [
+        { "@type": "Person", "@id": "https://example.com/authors/shared?page=2#alice", name: "Alice Smith" },
+        { "@type": "Person", "@id": "https://example.com/authors/shared#alice", name: "Bob Jones" },
+      ],
+      [
+        { "@type": "Person", "@id": "https://example.com/authors/shared?page=2#alice", name: "Alice Smith" },
+        { "@type": "Person", "@id": "#a2", name: "Bob Jones", url: "https://example.com/authors/shared#alice" },
+      ],
+    ]) {
+      const res = parseHtml({
+        pageUrl: "https://example.com/stories/story-1",
+        html: ld({
+          "@context": "https://schema.org",
+          "@type": "NewsArticle",
+          url: "https://example.com/stories/story-1",
+          headline: "Joint Report",
+          author: authors,
+        }),
+      });
+      expect(res.authors).toEqual([]);
+    }
+
+    // Non-string @id inside mainEntityOfPage object is treated as unparsed for NewsArticle and CreativeWork
+    for (const graph of [
+      [
+        {
+          "@type": "NewsArticle",
+          mainEntityOfPage: { "@type": "WebPage", "@id": ["https://example.com/stories/other-story"] },
+          headline: "Other Story",
+          author: { "@type": "Person", name: "Bob Other" },
+        },
+      ],
+      [
+        {
+          "@type": "CreativeWork",
+          mainEntityOfPage: { "@type": "WebPage", "@id": ["https://example.com/other-work"] },
+          author: { "@id": "#bob" },
+        },
+        { "@type": "Person", "@id": "#bob", name: "Bob Other", url: "https://example.com/stories/story-1" },
+      ],
+    ]) {
+      const res = parseHtml({
+        pageUrl: "https://example.com/stories/story-1",
+        html: ld({ "@context": "https://schema.org", "@graph": graph }),
+      });
+      expect(res.author.name).toBe("Unknown Author");
+    }
+
+    // personUrlInfoFor deduplicates page-scope-equivalent profile URLs on split Person nodes regardless of fragment order
+    for (const urls of [
+      ["https://example.com/authors/alice", "https://example.com/authors/alice?page=2"],
+      ["https://example.com/authors/alice?page=2", "https://example.com/authors/alice"],
+    ] as const) {
+      const res = parseHtml({
+        pageUrl: "https://example.com/stories/story-1",
+        html: ld({
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "NewsArticle",
+              url: "https://example.com/stories/story-1",
+              headline: "Story",
+              author: { "@id": "urn:person:1" },
+            },
+            { "@type": "Person", "@id": "urn:person:1", name: "Alice Smith" },
+            { "@type": "Person", "@id": "urn:person:1", url: urls[0] },
+            { "@type": "Person", "@id": "urn:person:1", url: urls[1] },
+          ],
+        }),
+      });
+      expect(res.provenance.filter((p) => p.field === "author.name").map((p) => p.entity)).toEqual([
+        "https://example.com/authors/alice",
+      ]);
+    }
   });
 });

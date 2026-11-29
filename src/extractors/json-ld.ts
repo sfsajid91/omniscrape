@@ -1,4 +1,10 @@
-import { isIndividualProfileUrl, isPageScopeUrl, isSameHostSiteRootUrl, type PageContext } from "../core/context";
+import {
+  isIndividualProfileUrl,
+  isPageScopeUrl,
+  isSameHostSiteRootUrl,
+  normalizedPageScopeUrl,
+  type PageContext,
+} from "../core/context";
 import type { ArticleCandidate, AuthorCandidate, ExtractedData, ValueEvidence } from "../core/evidence";
 import { emptyExtraction } from "../core/evidence";
 import type { AuthorProfile } from "../types";
@@ -506,12 +512,20 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
       if (!url) continue;
       hasAnyUrl = true;
       if (isProfileCandidateUrl(url, context, allowPageUrl)) {
-        const key = comparableHttpUrl(url) ?? url;
+        const key = normalizedPageScopeUrl(url) ?? comparableHttpUrl(url) ?? url;
         const existing = urls.get(key);
-        if (!existing || (hasUrlFragment(existing) && (!hasUrlFragment(url) || url < existing))) {
+        const existingIsClean = !!existing && comparableHttpUrl(existing) === key;
+        const urlIsClean = comparableHttpUrl(url) === key;
+        if (
+          !existing ||
+          (hasUrlFragment(existing) && (!hasUrlFragment(url) || url < existing)) ||
+          (!hasUrlFragment(existing) && !hasUrlFragment(url) && !existingIsClean && urlIsClean)
+        ) {
           urls.set(key, url);
         }
-        const exactKey = comparableHttpUrl(url, { preserveFragment: true }) ?? url;
+        const hashIndex = url.indexOf("#");
+        const fragment = hashIndex >= 0 ? url.slice(hashIndex + 1) : "";
+        const exactKey = fragment ? `${key}#${fragment}` : key;
         if (!allUrls.has(exactKey)) allUrls.set(exactKey, url);
       }
     }
@@ -1333,7 +1347,14 @@ function resolveMainEntityOfPageUrls(
         if (directUrl) itemUrls.push(directUrl);
         else itemHasUnparsed = true;
       }
-      const rawRefId = text(item["@id"]);
+      const rawRefIdValue =
+        item["@id"] === null || (typeof item["@id"] === "string" && item["@id"].trim() === "")
+          ? undefined
+          : item["@id"];
+      const rawRefId = text(rawRefIdValue);
+      if (rawRefIdValue !== undefined && rawRefId === undefined) {
+        itemHasUnparsed = true;
+      }
       const trimmedRefId = rawRefId?.trim();
       const refId = trimmedRefId ? resolveId(trimmedRefId, context, scriptPathOf(path)) : undefined;
       if (refId) {
