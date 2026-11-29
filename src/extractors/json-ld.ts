@@ -363,15 +363,17 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
   };
   const groupMatchesCurrentPageUrl = (entry: IndexedEntity, resolvedId?: string): boolean => {
     const rawFrags = resolvedId ? (references.get(resolvedId) ?? [entry]) : [entry];
+    let hasExplicitUrl = false;
     const explicitUrls: string[] = [];
     const fragmentlessIdUrls: string[] = [];
     for (const frag of rawFrags) {
+      if (hasExplicitUrlValue(frag.value.url)) hasExplicitUrl = true;
       const fragUrl = httpUrl(frag.value.url, context.baseUrl);
       if (fragUrl) explicitUrls.push(fragUrl);
       const fragIdUrl = httpIdUrl(frag.value["@id"], context.baseUrl);
       if (fragIdUrl && !hasUrlFragment(fragIdUrl)) fragmentlessIdUrls.push(fragIdUrl);
     }
-    if (explicitUrls.length > 0) return explicitUrls.every((url) => isPageScopeUrl(url, context));
+    if (hasExplicitUrl) return explicitUrls.length > 0 && explicitUrls.every((url) => isPageScopeUrl(url, context));
     if (fragmentlessIdUrls.length > 0) return fragmentlessIdUrls.every((url) => isPageScopeUrl(url, context));
     return false;
   };
@@ -770,20 +772,21 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
             );
           });
           if (!hasDisqualifiedWebPageType) {
+            let hasExplicitWebPageUrl = false;
             const explicitWebPageUrls: string[] = [];
             const webPageIdUrls: string[] = [];
             for (const fragment of rawWebPageFragments) {
+              if (hasExplicitUrlValue(fragment.value.url)) hasExplicitWebPageUrl = true;
               const fragUrl = httpUrl(fragment.value.url, context.baseUrl);
               if (fragUrl) explicitWebPageUrls.push(fragUrl);
               const fragIdUrl = httpIdUrl(fragment.value["@id"], context.baseUrl);
               if (fragIdUrl) webPageIdUrls.push(fragIdUrl);
             }
-            const currentWebPage =
-              explicitWebPageUrls.length > 0
-                ? explicitWebPageUrls.every((url) => isPageScopeUrl(url, context))
-                : webPageIdUrls.length > 0
-                  ? webPageIdUrls.every((url) => isPageScopeUrl(url, context))
-                  : true;
+            const currentWebPage = hasExplicitWebPageUrl
+              ? explicitWebPageUrls.length > 0 && explicitWebPageUrls.every((url) => isPageScopeUrl(url, context))
+              : webPageIdUrls.length > 0
+                ? webPageIdUrls.every((url) => isPageScopeUrl(url, context))
+                : true;
             if (currentWebPage) {
               for (const fragment of webPageFragments) {
                 if (!rootPaths.has(fragment.path) || subordinateLiveBlogPaths.has(fragment.path)) continue;
@@ -930,17 +933,21 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
         hasProfileRootFragment &&
         fragments.some((fragment) => isRelatedPerson(fragment) && personUrlMatchesPage(fragment.value, context));
       const anyFragmentHasUrl = fragments.some(
-        (fragment) => isRelatedPerson(fragment) && !!httpUrl(fragment.value.url, context.baseUrl),
+        (fragment) => isRelatedPerson(fragment) && hasExplicitUrlValue(fragment.value.url),
       );
       const anyFragmentHasIndividualUrl = fragments.some((fragment) => {
         if (!isRelatedPerson(fragment)) return false;
         const url = httpUrl(fragment.value.url, context.baseUrl);
         return !!url && isIndividualProfileUrl(url, context, true);
       });
-      const anyFragmentHasFragmentlessIdUrl = fragments.some((fragment) => {
+      const anyFragmentHasNonPageIdUrl = fragments.some((fragment) => {
         if (!isRelatedPerson(fragment)) return false;
         const idUrl = httpIdUrl(fragment.value["@id"], context.baseUrl);
-        return !!idUrl && !hasUrlFragment(idUrl);
+        return (
+          !!idUrl &&
+          !isPageScopeUrl(idUrl, context) &&
+          (!hasUrlFragment(idUrl) || isIndividualProfileUrl(idUrl, context, false))
+        );
       });
       const rootIdMatchesPage =
         !hasCurrentArticle &&
@@ -977,7 +984,6 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           !primaryPersonKeys.has(key) &&
           !webPageMainEntityKeys.has(key) &&
           !(anyFragmentMatchesPage && isAuthorProfileUrl(context.pageUrl));
-        const fragmentUrl = httpUrl(fragment.value.url, context.baseUrl);
         const rootProfile =
           !isSubordinateUpdatePerson &&
           !isPublisherMatchingPerson &&
@@ -989,9 +995,8 @@ export function extractJsonLd(context: PageContext): JsonLdResult {
           profileRootPaths.has(fragment.path) &&
           (urlMatchesPage ||
             rootIdMatchesPage ||
-            (!fragmentUrl &&
-              !anyFragmentHasUrl &&
-              (!anyFragmentHasFragmentlessIdUrl || webPageMainEntityKeys.has(key)) &&
+            (!anyFragmentHasUrl &&
+              (!anyFragmentHasNonPageIdUrl || webPageMainEntityKeys.has(key)) &&
               isIndividualProfileUrl(context.pageUrl, context, true)));
         const pageBound =
           !isSubordinateUpdatePerson &&
@@ -1426,6 +1431,10 @@ function resolveId(id: string, context: PageContext, scriptPath?: string): strin
 function entityKey(entity: Entity, path: string, context: PageContext): string {
   const id = text(entity["@id"]);
   return id ? (resolveId(id, context, scriptPathOf(path)) ?? id) : path;
+}
+
+function hasExplicitUrlValue(value: unknown): boolean {
+  return value !== undefined && value !== null && !(typeof value === "string" && value.trim() === "");
 }
 
 function hasUrlFragment(url: string): boolean {

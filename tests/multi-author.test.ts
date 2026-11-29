@@ -5287,5 +5287,105 @@ describe("confirmed authors array", () => {
       }),
     });
     expect(webPageMainEntityOpaqueId.author.name).toBe("Alice MainEntity");
+
+    // Fragmented non-page HTTP @ids do not promote via URL-less rootProfile fallback, while Yoast site-root fragments still resolve
+    for (const id of [
+      "https://example.com/authors/bob#person",
+      "https://example.com/authors/bob#",
+      "https://example.com/stories/bob-story#author",
+    ]) {
+      const res = parseHtml({
+        pageUrl: "https://example.com/authors/alice",
+        html: ld({
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "NewsArticle",
+              url: "https://example.com/stories/bob-story",
+              headline: "Bob Story",
+              author: { "@id": id },
+            },
+            { "@type": "Person", "@id": id, name: "Bob Other" },
+          ],
+        }),
+      });
+      expect(res.author.name).toBe("Unknown Author");
+    }
+
+    const yoastSiteRootFragment = parseHtml({
+      pageUrl: "https://example.com/authors/alice",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [{ "@type": "Person", "@id": "https://example.com/#/schema/person/4f8a9c2e", name: "Alice Yoast" }],
+      }),
+    });
+    expect(yoastSiteRootFragment.author.name).toBe("Alice Yoast");
+
+    // Non-string and non-HTTP url values do not fall back to URL-less rootProfile or currentWebPage promotion
+    for (const url of [
+      ["https://example.com/authors/bob"],
+      { "@id": "https://example.com/authors/bob" },
+      "mailto:bob@example.com",
+    ]) {
+      const single = parseHtml({
+        pageUrl: "https://example.com/authors/alice",
+        html: ld({ "@context": "https://schema.org", "@type": "Person", name: "Bob Other", url }),
+      });
+      const split = parseHtml({
+        pageUrl: "https://example.com/authors/alice",
+        html: ld({
+          "@context": "https://schema.org",
+          "@graph": [
+            { "@type": "Person", "@id": "#bob", name: "Bob Other" },
+            { "@id": "#bob", url },
+          ],
+        }),
+      });
+      expect(single.author.name).toBe("Unknown Author");
+      expect(split.author.name).toBe("Unknown Author");
+    }
+
+    const webPageArrayUrl = parseHtml({
+      pageUrl: "https://example.com/stories/story-1",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebPage",
+            url: ["https://example.com/other-page"],
+            mainEntity: { "@type": "Person", name: "Other Person" },
+          },
+        ],
+      }),
+    });
+    expect(webPageArrayUrl.author.name).toBe("Unknown Author");
+
+    // Query-paginated and view-parameterized author profile headings reconcile with JSON-LD ProfilePage
+    for (const [pageUrl, head] of [
+      ["https://example.com/authors/alice?page=2", ""],
+      [
+        "https://example.com/authors/alice?sort=recent",
+        '<link rel="canonical" href="https://example.com/authors/alice">',
+      ],
+    ] as const) {
+      const res = parseHtml({
+        pageUrl,
+        html: `${head}<main class="author-profile"><h1><a href="https://example.com/authors/alice">Alice Reporter</a></h1></main>${ld(
+          {
+            "@context": "https://schema.org",
+            "@type": "ProfilePage",
+            mainEntity: {
+              "@type": "Person",
+              name: "Alice Reporter",
+              url: "https://example.com/authors/alice",
+              email: "alice@example.org",
+            },
+          },
+        )}`,
+      });
+      expect(res.author.name).toBe("Alice Reporter");
+      expect(res.author.email).toBe("alice@example.org");
+      expect(res.review).toEqual([]);
+    }
   });
 });
