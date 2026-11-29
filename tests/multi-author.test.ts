@@ -1989,6 +1989,7 @@ describe("confirmed authors array", () => {
       html: ld({
         "@context": "https://schema.org",
         "@graph": [
+          { "@type": "ProfilePage", mainEntity: { "@id": "https://example.com/authors/alex" } },
           {
             "@type": "Person",
             "@id": "https://example.com/authors/alex",
@@ -2105,6 +2106,7 @@ describe("confirmed authors array", () => {
       html: ld({
         "@context": "https://schema.org",
         "@graph": [
+          { "@type": "ProfilePage", mainEntity: { "@id": "https://example.com/authors/alex" } },
           {
             "@type": "Person",
             "@id": "https://example.com/authors/alex",
@@ -2842,5 +2844,194 @@ describe("confirmed authors array", () => {
       });
       expect(rootViewReconciled.review).toEqual([]);
     }
+
+    // View and numeric pagination query params normalize symmetrically across page scope and candidate profile URLs
+    for (const nonProfileUrl of [
+      "https://news.example/?page=2",
+      "https://news.example/?amp=1",
+      "https://news.example/page/2?sort=recent",
+      "https://news.example/story-1?amp=1",
+    ]) {
+      const symmetricFallback = parseHtml({
+        pageUrl: "https://news.example/story-1",
+        html: `<article><a rel="author" href="https://news.example/authors/alice">Alice</a></article>${ld({
+          "@context": "https://schema.org",
+          "@type": "NewsArticle",
+          url: "https://news.example/story-1",
+          headline: "Story",
+          author: {
+            "@type": "Person",
+            "@id": "https://news.example/authors/alice",
+            name: "Alice",
+            url: nonProfileUrl,
+            email: "alice@news.example",
+          },
+        })}`,
+      });
+      expect(symmetricFallback.author).toMatchObject({
+        name: "Alice",
+        slug: "alice",
+        email: "alice@news.example",
+      });
+      expect(symmetricFallback.review).toEqual([]);
+    }
+
+    const symmetricAmpArticle = parseHtml({
+      pageUrl: "https://news.example/story-1",
+      html: `<article><span class="byline">By Alice Real</span></article>${ld({
+        "@context": "https://schema.org",
+        "@type": "NewsArticle",
+        url: "https://news.example/story-1?amp=1",
+        headline: "Story",
+        author: { "@type": "Person", name: "Alice Real", email: "alice@news.example" },
+      })}`,
+    });
+    expect(symmetricAmpArticle.author).toMatchObject({ name: "Alice Real", email: "alice@news.example" });
+    expect(symmetricAmpArticle.review).toEqual([]);
+
+    const mixedAmpAndPage = parseHtml({
+      pageUrl: "https://news.example/article.php?id=2&amp=1&page=2",
+      html: ld({
+        "@context": "https://schema.org",
+        "@type": "NewsArticle",
+        url: "https://news.example/article.php?id=2&amp=1",
+        headline: "Story",
+        author: { "@type": "Person", name: "Alice Real", email: "alice@news.example" },
+      }),
+    });
+    expect(mixedAmpAndPage.author).toMatchObject({ name: "Alice Real", email: "alice@news.example" });
+    expect(mixedAmpAndPage.review).toEqual([]);
+
+    // Non-root listed article authors and multi-author homepage @graph listings never promote via pageBound
+    const homepageInlineListing = parseHtml({
+      pageUrl: "https://news.example/?page=2",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            url: "https://news.example/story-1",
+            headline: "S1",
+            author: { "@type": "Person", name: "Alice", url: "https://news.example/" },
+          },
+          {
+            "@type": "NewsArticle",
+            url: "https://news.example/story-2",
+            headline: "S2",
+            author: { "@type": "Person", name: "Bob", url: "https://news.example/authors/bob" },
+          },
+        ],
+      }),
+    });
+    expect(homepageInlineListing.author.name).toBe("Unknown Author");
+
+    const homepageGraphListing = parseHtml({
+      pageUrl: "https://news.example/?page=2",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "NewsArticle", url: "https://news.example/story-1", headline: "S1", author: { "@id": "#alice" } },
+          { "@type": "NewsArticle", url: "https://news.example/story-2", headline: "S2", author: { "@id": "#bob" } },
+          { "@type": "Person", "@id": "#alice", name: "Alice", url: "https://news.example/" },
+          { "@type": "Person", "@id": "#bob", name: "Bob", url: "https://news.example/authors/bob" },
+        ],
+      }),
+    });
+    expect(homepageGraphListing.author.name).toBe("Unknown Author");
+
+    // reviewedBy with url=pageUrl never overrides article or WebPage DOM bylines
+    const reviewedByUrlOverride = parseHtml({
+      pageUrl: "https://news.example/story-1",
+      html: `<article><span class="byline">By Alice Real</span></article>${ld({
+        "@context": "https://schema.org",
+        "@type": "NewsArticle",
+        url: "https://news.example/story-1",
+        headline: "S1",
+        reviewedBy: { "@type": "Person", name: "Dr. Bob Reviewer", url: "https://news.example/story-1" },
+      })}`,
+    });
+    expect(reviewedByUrlOverride.author.name).toBe("Alice Real");
+
+    const webPageReviewedByGraph = parseHtml({
+      pageUrl: "https://news.example/about",
+      html: `<article><span class="byline">By Alice Real</span></article>${ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "WebPage", url: "https://news.example/about", reviewedBy: { "@id": "#rev" } },
+          { "@type": "Person", "@id": "#rev", name: "Dr. Bob Reviewer", url: "https://news.example/about" },
+        ],
+      })}`,
+    });
+    expect(webPageReviewedByGraph.author.name).toBe("Alice Real");
+
+    // rootProfile enforces collective directory and !hasCurrentArticle guards
+    for (const collectivePayload of [
+      { "@context": "https://schema.org", "@type": "Person", name: "Alice Editor", url: "https://example.com/authors" },
+      { "@context": "https://schema.org", "@type": "Person", name: "Alice Editor" },
+    ]) {
+      const collectivePage = parseHtml({
+        pageUrl: "https://example.com/authors/page/2",
+        html: ld(collectivePayload),
+      });
+      expect(collectivePage.author.name).toBe("Unknown Author");
+    }
+
+    const articleRootReviewer = parseHtml({
+      pageUrl: "https://example.com/articles/story-1",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "NewsArticle",
+            url: "https://example.com/articles/story-1",
+            headline: "Health",
+            reviewedBy: { "@id": "https://example.com/#reviewer" },
+          },
+          { "@type": "Person", "@id": "https://example.com/#reviewer", name: "Dr. Bob Reviewer" },
+        ],
+      }),
+    });
+    expect(articleRootReviewer.author.name).toBe("Unknown Author");
+
+    const articleRootIdPerson = parseHtml({
+      pageUrl: "https://example.com/articles/story-1",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "NewsArticle", url: "https://example.com/articles/story-1", headline: "Health" },
+          { "@type": "Person", "@id": "https://example.com/articles/story-1", name: "Bob Site" },
+        ],
+      }),
+    });
+    expect(articleRootIdPerson.author.name).toBe("Unknown Author");
+
+    // Query-routed profiles under collective directory segments (/authors?id=42) are accepted as individual profiles
+    const queryRoutedCollectiveSegment = parseHtml({
+      pageUrl: "https://example.com/authors?id=42",
+      html: ld({
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Person",
+            url: "https://example.com/authors?id=42",
+            name: "Alice Real",
+            email: "alice@example.org",
+          },
+          { "@type": "Person", url: "https://example.com/authors", name: "Bob Directory" },
+        ],
+      }),
+    });
+    expect(queryRoutedCollectiveSegment.author).toMatchObject({ name: "Alice Real", email: "alice@example.org" });
+
+    const queryPaginatedCollectiveSegment = parseHtml({
+      pageUrl: "https://example.com/authors?page=2",
+      html: ld({
+        "@context": "https://schema.org",
+        "@type": "Person",
+        url: "https://example.com/authors?page=2",
+        name: "Bob Directory",
+      }),
+    });
+    expect(queryPaginatedCollectiveSegment.author.name).toBe("Unknown Author");
   });
 });

@@ -180,9 +180,50 @@ function isViewQueryParam(key: string, value: string): boolean {
   return VIEW_QUERY_PARAMS.has(lower);
 }
 
+interface NormalizedPageUrl {
+  normalized: string;
+  host: string;
+  segments: string[];
+  hasRoutingQuery: boolean;
+}
+
+function normalizePageScopeUrl(raw: string): NormalizedPageUrl | undefined {
+  const comparable = comparableHttpUrl(raw);
+  if (!comparable) return undefined;
+  try {
+    const parsed = new URL(comparable);
+    const host = parsed.host.toLowerCase().replace(/^www\./, "");
+    const unpaginatedPath = parsed.pathname.replace(/\/page\/\d+\/?$/i, "/");
+    const segments = unpaginatedPath
+      .split("/")
+      .filter(Boolean)
+      .map((segment) => segment.toLowerCase());
+    let routingSearch = "";
+    if (parsed.search) {
+      const remaining = new URLSearchParams();
+      for (const [key, value] of parsed.searchParams) {
+        if (!isViewQueryParam(key, value)) remaining.append(key, value);
+      }
+      const serialized = remaining.toString();
+      if (serialized) routingSearch = `?${serialized}`;
+    }
+    const normalized = comparableHttpUrl(`${parsed.origin}${unpaginatedPath}${routingSearch}`);
+    if (!normalized) return undefined;
+    return {
+      normalized,
+      host,
+      segments,
+      hasRoutingQuery: routingSearch.length > 0,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 interface PageScope {
   pageUrls: Set<string>;
   pageHosts: Set<string>;
+  hasRootHomepage: boolean;
 }
 
 const pageScopeCache = new WeakMap<PageContext, PageScope>();
@@ -192,39 +233,13 @@ function getPageScope(context: PageContext): PageScope {
   if (cached) return cached;
   const pageUrls = new Set<string>();
   const pageHosts = new Set<string>();
+  let hasRootHomepage = false;
   const addUrl = (raw: string) => {
-    const comparable = comparableHttpUrl(raw);
-    if (!comparable) return;
-    pageUrls.add(comparable);
-    try {
-      const parsed = new URL(comparable);
-      pageHosts.add(parsed.host.toLowerCase().replace(/^www\./, ""));
-      const unpaginatedPath = parsed.pathname.replace(/\/page\/\d+\/?$/i, "/");
-      let strippedSearch = parsed.search;
-      let strippedViewParam = false;
-      if (parsed.search) {
-        const remaining = new URLSearchParams();
-        for (const [key, value] of parsed.searchParams) {
-          if (isViewQueryParam(key, value)) strippedViewParam = true;
-          else remaining.append(key, value);
-        }
-        strippedSearch = remaining.toString() ? `?${remaining.toString()}` : "";
-        if (strippedViewParam) {
-          const viewStripped = comparableHttpUrl(`${parsed.origin}${parsed.pathname}${strippedSearch}`);
-          if (viewStripped) pageUrls.add(viewStripped);
-        }
-      }
-      if (unpaginatedPath !== parsed.pathname) {
-        const unpaginatedSameQuery = comparableHttpUrl(`${parsed.origin}${unpaginatedPath}${parsed.search}`);
-        if (unpaginatedSameQuery) pageUrls.add(unpaginatedSameQuery);
-        if (strippedViewParam) {
-          const unpaginatedViewStripped = comparableHttpUrl(`${parsed.origin}${unpaginatedPath}${strippedSearch}`);
-          if (unpaginatedViewStripped) pageUrls.add(unpaginatedViewStripped);
-        }
-      }
-    } catch {
-      /* Invalid URL. */
-    }
+    const info = normalizePageScopeUrl(raw);
+    if (!info) return;
+    pageUrls.add(info.normalized);
+    pageHosts.add(info.host);
+    if (info.segments.length === 0 && !info.hasRoutingQuery) hasRootHomepage = true;
   };
   addUrl(context.pageUrl);
   for (const link of context.links) {
@@ -232,35 +247,35 @@ function getPageScope(context: PageContext): PageScope {
     const href = httpUrl(link.href, context.baseUrl);
     if (href) addUrl(href);
   }
-  const scope = { pageUrls, pageHosts };
+  const scope = { pageUrls, pageHosts, hasRootHomepage };
   pageScopeCache.set(context, scope);
   return scope;
 }
 
 export function isPageScopeUrl(url: string, context: PageContext): boolean {
-  const comparable = comparableHttpUrl(url);
-  return !!comparable && getPageScope(context).pageUrls.has(comparable);
+  const info = normalizePageScopeUrl(url);
+  return !!info && getPageScope(context).pageUrls.has(info.normalized);
+}
+
+export function isRootHomepagePage(context: PageContext): boolean {
+  return getPageScope(context).hasRootHomepage;
 }
 
 export function isIndividualProfileUrl(url: string, context: PageContext, allowPageUrl = false): boolean {
-  const comparable = comparableHttpUrl(url);
-  if (!comparable) return false;
+  const info = normalizePageScopeUrl(url);
+  if (!info) return false;
   const { pageUrls, pageHosts } = getPageScope(context);
-  try {
-    const parsed = new URL(comparable);
-    const segments = parsed.pathname
-      .replace(/\/page\/\d+\/?$/i, "/")
-      .split("/")
-      .filter(Boolean)
-      .map((segment) => segment.toLowerCase());
-    if (segments.length > 0 && COLLECTIVE_DIRECTORY_SEGMENTS.has(segments[segments.length - 1]!)) return false;
-    if (allowPageUrl && pageUrls.has(comparable)) return true;
-    if (segments.length === 0 && !parsed.search) {
-      return !pageHosts.has(parsed.host.toLowerCase().replace(/^www\./, ""));
-    }
-    if (isAuthorProfileUrl(comparable)) return true;
-    return !pageUrls.has(comparable);
-  } catch {
+  if (
+    !info.hasRoutingQuery &&
+    info.segments.length > 0 &&
+    COLLECTIVE_DIRECTORY_SEGMENTS.has(info.segments[info.segments.length - 1]!)
+  ) {
     return false;
   }
+  if (allowPageUrl && pageUrls.has(info.normalized)) return true;
+  if (info.segments.length === 0 && !info.hasRoutingQuery) {
+    return !pageHosts.has(info.host);
+  }
+  if (isAuthorProfileUrl(info.normalized)) return true;
+  return !pageUrls.has(info.normalized);
 }
