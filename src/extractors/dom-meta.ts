@@ -333,9 +333,17 @@ function isJobTitle(value: string, allowGenericStaff = false): boolean {
 function splitBylineNames(raw: string, separator?: string): string[] {
   const stripped =
     text(raw)
-      ?.replace(/^(?:(?:written|published)\s+by|by)(?:\s*:\s*|\s+|$)/i, "")
+      ?.replace(/^(?:(?:(?:written|published|reported|edited)\s+by|by)(?:\s*:\s*|\s+|$)|author\s*:\s*)/i, "")
       .trim() ?? "";
   if (!stripped) return [];
+  const roleWords = stripped.toLowerCase().replace(/,/g, "").split(/\s+/);
+  if (
+    roleWords.length > 1 &&
+    EDITORIAL_ROLES.has(roleWords.at(-1)!) &&
+    roleWords.slice(0, -1).every((word) => ROLE_MODIFIER_WORDS.has(word) || EDITORIAL_ROLES.has(word)) &&
+    stripped.toLowerCase() !== "staff reporter"
+  )
+    return [];
   const merged: string[] = [];
   if (separator) {
     for (const part of stripped.split(separator)) {
@@ -1101,7 +1109,10 @@ function authorsFromScope(
     const headingLink = profileHeading.closest("a[href]") ?? profileHeading.querySelector("a[href]");
     const headingUrl = httpUrl(headingLink?.getAttribute("href"), context.baseUrl);
     const pageUrl = new URL(context.pageUrl);
-    pageUrl.pathname = pageUrl.pathname.replace(/\/page\/\d+\/?$/i, "/");
+    if (/\/page\/\d+\/?$/i.test(pageUrl.pathname)) {
+      pageUrl.pathname = pageUrl.pathname.replace(/\/page\/\d+\/?$/i, "/");
+      pageUrl.search = "";
+    }
     if (headingUrl && comparableHttpUrl(headingUrl) === comparableHttpUrl(pageUrl.href)) {
       linkedProfile = { url: headingUrl, sourcePath: `${elementPath(headingLink!)}@href` };
     }
@@ -1146,7 +1157,9 @@ function linkedAnchorCandidates(
   for (const element of elements) {
     const anchor = element.localName === "a" && element.hasAttribute("href") ? element : element.closest("a[href]");
     if (isListingAttributionScope(element, currentUrls, context.baseUrl)) continue;
-    const name = personName(element.getAttribute("content") ?? cleanBylineText(element));
+    const rawName = element.getAttribute("content") ?? cleanBylineText(element);
+    if (splitBylineNames(rawName).length === 0) continue;
+    const name = personName(rawName);
     if (!name) continue;
     const identity = anchor ? httpUrl(anchor.getAttribute("href"), context.baseUrl) : undefined;
     const profile: AuthorCandidate["profile"] = { name, socials: [] };
@@ -1208,6 +1221,7 @@ function unmarkedLinkedBylines(
           : !/^(?:,\s*(?:and|&)?|\||and|&)$/i.test(preceding))
       )
         continue;
+      if (splitBylineNames(anchorText).length === 0) continue;
       const name = personName(anchorText);
       if (!name) continue;
       previousEnd = position + anchorText.length;

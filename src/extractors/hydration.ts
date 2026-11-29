@@ -89,6 +89,8 @@ export function extractHydrationData(context: PageContext): HydrationResult {
     nodes: 0,
     maxNodes: context.limits.maxDecodeNodes,
     maxDepth: context.limits.maxDecodeDepth,
+    parsedBytes: 0,
+    maxParsedBytes: context.limits.maxScriptBytes,
   };
   const add = (value: unknown, path: string, name: string, origins?: WeakMap<object, string>) => {
     if (value != null) sources.push({ value, path, name, origins });
@@ -99,6 +101,7 @@ export function extractHydrationData(context: PageContext): HydrationResult {
     correlateQuintypeCollectionEntities(root.value, root.path, sourceName, context, result);
   };
   const evaluateAndRecord = (initializer: AstNode, path: string, sourcePath: string, sourceName: string): void => {
+    if (budget.nodes > budget.maxNodes || budget.parsedBytes > budget.maxParsedBytes) return;
     try {
       const value = evaluateStatic(initializer, new Map(), 0, budget);
       if (sourceName === "quintype-loaded") addQuintype(value, path, sourceName);
@@ -299,7 +302,7 @@ function collect(
       nonPrimary: false,
     },
   ];
-  const seen = new WeakMap<object, Set<number>>();
+  const seen = new WeakMap<object, Set<string>>();
   const seenEditorial = new Set<string>();
   const isQuintype = source.toLowerCase().includes("quintype");
   const quintypeAuthorPage = isQuintype && isRecord(root) && isRecord(root.author) && !isRecord(root.story);
@@ -383,8 +386,9 @@ function collect(
       contexts = new Set();
       seen.set(value, contexts);
     }
-    if (contexts.has(contextKey)) continue;
-    contexts.add(contextKey);
+    const visitKey = `${contextKey}:${AUTHOR_KEYS.has(parentKey ?? "") ? parentKey : ""}`;
+    if (contexts.has(visitKey)) continue;
+    contexts.add(visitKey);
     if (Array.isArray(value)) {
       const remaining = Math.max(0, budget.maxNodes - budget.nodes - stack.length);
       const length = Math.min(value.length, remaining);

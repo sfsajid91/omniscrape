@@ -1,7 +1,13 @@
 import { isRecord } from "../../values";
 
 export type AstNode = { type: string; [key: string]: unknown };
-export type StaticEvalBudget = { nodes: number; maxNodes: number; maxDepth: number };
+export type StaticEvalBudget = {
+  nodes: number;
+  maxNodes: number;
+  maxDepth: number;
+  parsedBytes: number;
+  maxParsedBytes: number;
+};
 
 export class StaticEvalLimitError extends Error {
   constructor(message: string) {
@@ -124,7 +130,32 @@ export function evaluateStatic(
         if (args.length !== 1) throw new Error("Unsupported JSON.parse arguments");
         const serialized = evaluateStatic(args[0], env, depth + 1, budget);
         if (typeof serialized !== "string") throw new Error("Unsupported JSON.parse value");
-        return JSON.parse(serialized);
+        if (budget) {
+          budget.parsedBytes += Buffer.byteLength(serialized);
+          if (budget.parsedBytes > budget.maxParsedBytes) {
+            throw new StaticEvalLimitError("Hydration parsed byte limit exceeded");
+          }
+        }
+        const parsed: unknown = JSON.parse(serialized);
+        if (budget) {
+          const pending: Array<{ value: unknown; depth: number }> = [{ value: parsed, depth: depth + 1 }];
+          while (pending.length) {
+            const current = pending.pop()!;
+            if (++budget.nodes > budget.maxNodes) throw new StaticEvalLimitError("Hydration traversal limit exceeded");
+            if (current.depth > budget.maxDepth) throw new StaticEvalLimitError("Hydration depth limit exceeded");
+            if (current.value && typeof current.value === "object") {
+              for (const key in current.value) {
+                if (!Object.hasOwn(current.value, key)) continue;
+                if (budget.nodes + pending.length >= budget.maxNodes) {
+                  budget.nodes = budget.maxNodes + 1;
+                  throw new StaticEvalLimitError("Hydration traversal limit exceeded");
+                }
+                pending.push({ value: Reflect.get(current.value, key), depth: current.depth + 1 });
+              }
+            }
+          }
+        }
+        return parsed;
       }
       if (callee.type !== "FunctionExpression" && callee.type !== "ArrowFunctionExpression")
         throw new Error("Unsupported call");

@@ -13,14 +13,14 @@ export function decodeNuxt3(serialized: string, context: PageContext, path: stri
     ) {
       throw new Error("Nuxt graph limit");
     }
-    let parsedChars = 0;
+    let parsedBytes = 0;
     let parsedNodes = 0;
     const unwrapEmptyRef = (value: unknown): unknown => {
       if (value === "_") return undefined;
       if (value === "0n") return 0n;
       if (typeof value !== "string") return value;
-      parsedChars += value.length;
-      if (parsedChars > context.limits.maxScriptBytes) throw new Error("Nuxt EmptyRef limit");
+      parsedBytes += Buffer.byteLength(value);
+      if (parsedBytes > context.limits.maxScriptBytes) throw new Error("Nuxt EmptyRef limit");
       let parsed: unknown;
       try {
         parsed = JSON.parse(value);

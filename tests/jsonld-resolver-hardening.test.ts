@@ -94,7 +94,7 @@ describe("Issue #15 JSON-LD hardening", () => {
     );
   });
 
-  test("prefers explicit url over fragment @id in Yoast-style Person and merges with DOM byline", () => {
+  test("merges a Yoast Person with a DOM byline and preserves the graph identity", () => {
     const pageUrl = "https://example.com/stories/yoast";
     const html = `${ld({
       "@context": "https://schema.org",
@@ -124,7 +124,7 @@ describe("Issue #15 JSON-LD hardening", () => {
     });
     expect(result.review).toEqual([]);
     expect(result.provenance.find(({ field, source }) => field === "author.name" && source === "json-ld")?.entity).toBe(
-      "https://example.com/author/alice-reporter/",
+      "https://example.com/#/schema/person/4f8a9c2e",
     );
   });
 

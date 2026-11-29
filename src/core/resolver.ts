@@ -67,7 +67,7 @@ function candidateProvenance(
           `${fieldPrefix}.${field}`,
           value,
           evidence,
-          candidate.profileIdentity ?? candidate.identity,
+          candidate.identity ?? candidate.profileIdentity,
         ),
       );
   }
@@ -80,7 +80,7 @@ function candidateProvenance(
           `${fieldPrefix}.socials`,
           social.url,
           evidence,
-          candidate.profileIdentity ?? candidate.identity,
+          candidate.identity ?? candidate.profileIdentity,
         ),
       );
   }
@@ -136,7 +136,9 @@ function sameIdentity(a: AuthorCandidate, b: AuthorCandidate): boolean {
     const graph = a.identityKind === "jsonld-id" ? a : b;
     const other = graph === a ? b : a;
     const profile = graph.profileIdentity && comparableHttpUrl(graph.profileIdentity);
-    return !!profile && profile === candidateIdentity(other);
+    if (!profile) return false;
+    if (profile === candidateIdentity(other)) return true;
+    return sameIdentity({ ...graph, identity: profile, identityKind: "url" }, other);
   }
   // Bridge a CMS ID to a profile URL only within its publisher namespace.
   // Slugs must never override distinct URLs or distinct CMS IDs.
@@ -162,6 +164,30 @@ function sameIdentity(a: AuthorCandidate, b: AuthorCandidate): boolean {
   } catch {
     return false;
   }
+}
+
+// An alias must not join different graph entities through a shared profile URL.
+function unambiguousMatches(anchor: AuthorCandidate, candidates: AuthorCandidate[]): AuthorCandidate[] {
+  const matches = candidates.filter((candidate) => sameIdentity(anchor, candidate));
+  if (anchor.identityKind === "jsonld-id" && anchor.profileIdentity) {
+    const alias = comparableHttpUrl(anchor.profileIdentity);
+    const ids = new Set(
+      candidates
+        .filter(
+          (candidate) =>
+            candidate.identityKind === "jsonld-id" &&
+            candidate.profileIdentity &&
+            comparableHttpUrl(candidate.profileIdentity) === alias,
+        )
+        .map(candidateIdentity),
+    );
+    if (ids.size > 1) return matches.filter((candidate) => candidate.identityKind === "jsonld-id");
+  }
+  const graphIds = new Set(
+    matches.filter((candidate) => candidate.identityKind === "jsonld-id").map(candidateIdentity),
+  );
+  if (graphIds.size <= 1 || anchor.identityKind === "jsonld-id") return matches;
+  return matches.filter((candidate) => candidate.identityKind !== "jsonld-id");
 }
 
 const GENERIC_BYLINE_NAMES = new Set(["staff reporter", "staff writer", "newsroom", "news desk", "editorial staff"]);
@@ -213,6 +239,7 @@ function reviewValuesCompatible(left: AuthorCandidate, right: AuthorCandidate): 
 }
 
 function consolidateReview(context: PageContext, candidates: ReviewCandidate[]): ReviewAuthor[] {
+  const pool = candidates.map(({ candidate }) => candidate);
   const groups: Array<{
     reason: ReviewAuthor["reason"];
     candidates: AuthorCandidate[];
@@ -220,12 +247,14 @@ function consolidateReview(context: PageContext, candidates: ReviewCandidate[]):
     provenance: ProvenanceItem[];
   }> = [];
   for (const { candidate, reason } of candidates) {
+    const identityMatches = new Set(unambiguousMatches(candidate, pool));
     const group = groups.find(
       (item) =>
         item.reason === reason &&
         item.candidates.every(
           (previous) =>
             reviewIdentityMatches(previous, candidate) &&
+            (!(previous.identity || candidate.identity) || identityMatches.has(previous)) &&
             sameName(previous.profile.name, candidate.profile.name) &&
             reviewValuesCompatible(previous, candidate),
         ),
@@ -305,9 +334,10 @@ function resolveAuthor(
   }
 
   const matching: AuthorCandidate[] = [];
+  const identityMatches = new Set(unambiguousMatches(anchor, candidates));
   for (const candidate of candidates) {
     if (
-      sameIdentity(anchor, candidate) &&
+      identityMatches.has(candidate) &&
       (!candidate.profile.name || sameName(anchor.profile.name, candidate.profile.name))
     ) {
       matching.push(candidate);
@@ -392,7 +422,7 @@ function resolveAuthor(
               `${fieldPrefix}.emails`,
               email,
               evidence,
-              candidate.profileIdentity ?? candidate.identity,
+              candidate.identity ?? candidate.profileIdentity,
             ),
           );
       }
@@ -412,7 +442,7 @@ function resolveAuthor(
           `${fieldPrefix}.socials`,
           social.url,
           evidence,
-          candidate.profileIdentity ?? candidate.identity,
+          candidate.identity ?? candidate.profileIdentity,
         ),
       );
     }
@@ -436,20 +466,8 @@ function uniqueAuthorshipMembers(candidates: AuthorCandidate[]): AuthorCandidate
   });
 }
 
-function sortedStringsEqual(a: string[], b: string[]): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
-
 function mapCountsEqual(a: Map<string, number>, b: Map<string, number>): boolean {
-  if (a.size !== b.size) return false;
-  for (const [key, count] of a) {
-    if (b.get(key) !== count) return false;
-  }
-  return true;
+  return a.size === b.size && [...a].every(([key, count]) => b.get(key) === count);
 }
 
 function allNameCounts(members: AuthorCandidate[]): Map<string, number> {
@@ -462,36 +480,31 @@ function allNameCounts(members: AuthorCandidate[]): Map<string, number> {
 }
 
 function membershipsAgree(left: AuthorCandidate[], right: AuthorCandidate[]): boolean {
-  const identitySet = (members: AuthorCandidate[]) =>
-    members
-      .map(membershipIdentity)
-      .filter((value): value is string => !!value)
-      .sort();
-  const leftIds = identitySet(left);
-  const rightIds = identitySet(right);
-  if ((leftIds.length === 0) !== (rightIds.length === 0)) {
-    return left.length === right.length && mapCountsEqual(allNameCounts(left), allNameCounts(right));
-  }
-  const nameCounts = (members: AuthorCandidate[]) => {
-    const counts = new Map<string, number>();
-    for (const member of members) {
-      if (member.identity) continue;
-      const name = normalizeName(member.profile.name ?? "");
-      counts.set(name, (counts.get(name) ?? 0) + 1);
-    }
-    return counts;
-  };
-  return sortedStringsEqual(leftIds, rightIds) && mapCountsEqual(nameCounts(left), nameCounts(right));
+  if (left.length !== right.length) return false;
+  const leftHasIds = left.some((member) => !!member.identity);
+  const rightHasIds = right.some((member) => !!member.identity);
+  if (!leftHasIds || !rightHasIds) return mapCountsEqual(allNameCounts(left), allNameCounts(right));
+  // Require a unique one-to-one mapping: shared aliases cannot collapse entities.
+  const choices = left.map((member) =>
+    right
+      .map((other, index) =>
+        sameName(member.profile.name, other.profile.name) &&
+        (member.identity && other.identity ? sameIdentity(member, other) : !member.identity && !other.identity)
+          ? index
+          : -1,
+      )
+      .filter((index) => index >= 0),
+  );
+  return (
+    choices.every((choice) => choice.length === 1) && new Set(choices.map((choice) => choice[0])).size === right.length
+  );
 }
 
 function containsStrongest(members: AuthorCandidate[], strongest: AuthorCandidate[]): boolean {
   return strongest.every((candidate) =>
     members.some((member) => {
       if (candidate.identity && member.identity) {
-        return (
-          candidateIdentity(candidate) === candidateIdentity(member) &&
-          sameName(candidate.profile.name, member.profile.name)
-        );
+        return sameIdentity(candidate, member) && sameName(candidate.profile.name, member.profile.name);
       }
       if (!candidate.identity) {
         return sameName(candidate.profile.name, member.profile.name);
@@ -561,11 +574,9 @@ function resolveAuthors(
   const coAuthorReview: ReviewAuthor[] = [];
   for (const [index, member] of first.entries()) {
     const matching = member.identity
-      ? candidates.filter(
+      ? unambiguousMatches(member, candidates).filter(
           (candidate) =>
-            !!candidate.identity &&
-            sameIdentity(member, candidate) &&
-            (!candidate.profile.name || sameName(member.profile.name, candidate.profile.name)),
+            !!candidate.identity && (!candidate.profile.name || sameName(member.profile.name, candidate.profile.name)),
         )
       : [member];
     const authorProvenance: ProvenanceItem[] = [];

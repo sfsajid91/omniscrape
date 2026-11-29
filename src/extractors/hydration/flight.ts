@@ -302,6 +302,7 @@ export function parseFlightRecords(
             path: `${currentSourcePath}#flight:${currentId}`,
           });
         } catch {
+          truncatedIds.add(currentId);
           if (jsonMode !== "none" && (!jsonComplete || currentLineCount > 1)) {
             context.issues.push({ sourcePath: currentSourcePath, message: "Malformed Flight record" });
             if (currentNextLinePos >= 0 && currentNextLinePos < recordEndPos) {
@@ -407,7 +408,9 @@ export function parseFlightRecords(
     }
   }
 
-  const recordsById = new Map(records.map((record) => [record.id, record]));
+  const recordsById = new Map(
+    records.filter((record) => !truncatedIds.has(record.id)).map((record) => [record.id, record]),
+  );
   const uniqueRecords = Array.from(recordsById.values());
   const referenced = new Set<string>();
   let scanNodes = 0;
@@ -434,55 +437,69 @@ export function parseFlightRecords(
   }
 
   const origins = new WeakMap<object, string>();
-  const memo = new Map<string, unknown>();
+  const memo = new Map<string, Map<number, unknown>>();
+  const active = new Map<string, unknown>();
+  const resolving = new Set<string>();
   let nodes = 0;
   let limited = false;
-  let truncations = 0;
   function resolveRecord(id: string, depth: number): unknown {
     const normalizedId = id.toLowerCase();
-    if (memo.has(normalizedId)) return memo.get(normalizedId);
+    if (resolving.has(normalizedId)) return active.get(normalizedId);
+    const cached = memo.get(normalizedId);
+    if (cached?.has(depth)) return cached.get(depth);
+    const remember = (value: unknown) => {
+      let entries = memo.get(normalizedId);
+      if (!entries) {
+        entries = new Map();
+        memo.set(normalizedId, entries);
+      }
+      entries.set(depth, value);
+    };
     const record = recordsById.get(normalizedId);
     if (!record) return undefined;
     if (++nodes > context.limits.maxDecodeNodes || depth > context.limits.maxDecodeDepth) {
       limited = true;
-      truncations++;
       return undefined;
     }
     if (record.isText) {
-      memo.set(normalizedId, record.value);
+      remember(record.value);
       return record.value;
     }
     if (Array.isArray(record.value)) {
-      const before = truncations;
       const output: unknown[] = [];
-      memo.set(normalizedId, output);
+      active.set(normalizedId, output);
+      resolving.add(normalizedId);
       origins.set(output, record.path);
       for (let i = 0; i < record.value.length; i++) {
         output.push(resolveValue(record.value[i], `${record.path}[${i}]`, depth + 1));
       }
-      if (truncations !== before) memo.delete(normalizedId);
+      resolving.delete(normalizedId);
+      active.delete(normalizedId);
+      remember(output);
       return output;
     }
     if (isRecord(record.value)) {
-      const before = truncations;
       const output: Record<string, unknown> = {};
-      memo.set(normalizedId, output);
+      active.set(normalizedId, output);
+      resolving.add(normalizedId);
       origins.set(output, record.path);
       for (const [key, child] of Object.entries(record.value)) {
         output[key] = resolveValue(child, `${record.path}.${key}`, depth + 1);
       }
-      if (truncations !== before) memo.delete(normalizedId);
+      resolving.delete(normalizedId);
+      active.delete(normalizedId);
+      remember(output);
       return output;
     }
-    const before = truncations;
+    resolving.add(normalizedId);
     const value = resolveValue(record.value, record.path, depth + 1);
-    if (truncations === before) memo.set(normalizedId, value);
+    resolving.delete(normalizedId);
+    remember(value);
     return value;
   }
   function resolveValue(value: unknown, path: string, depth: number): unknown {
     if (++nodes > context.limits.maxDecodeNodes || depth > context.limits.maxDecodeDepth) {
       limited = true;
-      truncations++;
       return undefined;
     }
     if (typeof value === "string") {
@@ -492,7 +509,7 @@ export function parseFlightRecords(
       const refId = ref?.[1]?.toLowerCase();
       if (refId) {
         if (recordsById.has(refId)) return resolveRecord(refId, depth + 1);
-        if (truncatedIds.has(refId)) return undefined;
+        return undefined;
       }
       return value;
     }
