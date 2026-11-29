@@ -359,4 +359,32 @@ describe("confirmed authors array", () => {
       designation: "Senior Reporter",
     });
   });
+
+  test("deduplicates CMS-bridged co-authors and agrees with DOM despite a slug-colliding commenter", () => {
+    const result = parseHtml({
+      pageUrl: "https://www.publisher.example/story",
+      html: `<script id="static-page">${JSON.stringify({
+        qt: {
+          data: {
+            story: {
+              authors: [
+                { id: " 42", slug: "alex", name: "Alex Smith", url: "/authors/alex", email: "alex@example.org" },
+                { id: "42 ", slug: "alex", name: "Alex Smith", jobTitle: "Reporter" },
+                { id: 99, slug: "bob", name: "Bob Writer", url: "/authors/bob" },
+              ],
+              comments: [{ author: { id: 901, slug: "alex", name: "Commenter Alex" } }],
+            },
+          },
+        },
+      })}</script><div class="byline"><a href="/authors/alex">Alex Smith</a> and <a href="/authors/bob">Bob Writer</a></div>`,
+    });
+    expect(result.authors).toHaveLength(2);
+    expect(result.authors[0]).toMatchObject({
+      name: "Alex Smith",
+      id: "42",
+      email: "alex@example.org",
+      designation: "Reporter",
+    });
+    expect(result.authors[1]).toMatchObject({ name: "Bob Writer", id: 99 });
+  });
 });

@@ -520,4 +520,55 @@ describe("identity component isolation", () => {
     });
     expect(withHydration.authors).toHaveLength(1);
   });
+
+  test("retains exact CMS-ID matching between URL+ID and ID-only records despite a slug-colliding commenter", () => {
+    const result = parse(
+      cms({
+        authors: [
+          { id: 42, slug: "alex", name: "Alex Smith", url: "/authors/alex", email: "alex@example.org" },
+          { id: 42, slug: "alex", name: "Alex Smith", jobTitle: "Reporter" },
+        ],
+        comments: [{ author: { id: 99, slug: "alex", name: "Commenter Alex", email: "comment@example.org" } }],
+      }),
+    );
+    expect(result.author).toMatchObject({
+      name: "Alex Smith",
+      id: 42,
+      slug: "alex",
+      email: "alex@example.org",
+      designation: "Reporter",
+    });
+    expect(result.authors).toHaveLength(1);
+    expect(result.review).toHaveLength(1);
+    expect(result.review[0]!.author.id).toBe(99);
+  });
+
+  test("does not promote conflicting explicit URLs on a single JSON-LD @id into co-authors", () => {
+    const page = "https://publisher.example/news/story";
+    const result = parseHtml({
+      pageUrl: page,
+      html: `<script type="application/ld+json">${JSON.stringify({
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "NewsArticle", url: page, author: { "@id": "https://publisher.example/entities/42" } },
+          {
+            "@type": "Person",
+            "@id": "https://publisher.example/entities/42",
+            url: "https://publisher.example/authors/alice",
+            name: "Alice Reporter",
+            email: "one@example.org",
+          },
+          {
+            "@type": "Person",
+            "@id": "https://publisher.example/entities/42",
+            url: "https://publisher.example/authors/alice-2",
+            name: "Alice Reporter",
+            email: "two@example.org",
+          },
+        ],
+      })}</script>`,
+    });
+    expect(result.author.name).toBe("Unknown Author");
+    expect(result.authors).toEqual([]);
+  });
 });

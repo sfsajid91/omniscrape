@@ -298,11 +298,14 @@ function identityIndex(
     } else profileIds.set(key, cms);
   }
   const profileCms = new Map<string, Set<string>>();
+  const cmsProfiles = new Map<string, Set<string>>();
   for (const candidate of unique) {
     const id = cachedId(candidate);
     const cms = cmsKey(candidate);
     if (!id || !/^https?:\/\//i.test(id) || !cms) continue;
-    addClaim(profileCms, id, canonicalCms(cms));
+    const canonical = canonicalCms(cms);
+    addClaim(profileCms, id, canonical);
+    addClaim(cmsProfiles, canonical, id);
   }
   const components = new Map<number, { graphs: Set<string>; urls: Set<string>; cms: Set<string> }>();
   const lookup = new Map<AuthorCandidate, number | undefined>();
@@ -326,14 +329,44 @@ function identityIndex(
         : candidate.profileIdentity && comparableHttpUrl(candidate.profileIdentity);
     if (profile) component.urls.add(profile);
   });
+  const urlHasCleanCms = (url: string): boolean => {
+    const claimed = profileCms.get(url);
+    if (!claimed || claimed.size === 0) return true;
+    if (claimed.size > 1) return false;
+    const onlyCms = claimed.values().next().value!;
+    return (cmsProfiles.get(onlyCms)?.size ?? 0) <= 1;
+  };
+  const exactProfileUrl = (candidate: AuthorCandidate, id: string): string | undefined => {
+    if (candidate.identityKind === "jsonld-id") {
+      const profile = graphProfileUrl(candidate, id);
+      if (!profile) return undefined;
+      if ((profileGraphs.get(profile)?.size ?? 0) > 1) return undefined;
+      if ((graphProfiles.get(id)?.size ?? 0) > 1) return undefined;
+      if (!urlHasCleanCms(profile)) return undefined;
+      return profile;
+    }
+    if (/^https?:\/\//i.test(id)) {
+      if (!urlHasCleanCms(id)) return undefined;
+      return id;
+    }
+    const cms = cmsKey(candidate);
+    if (!cms) return undefined;
+    const canonical = canonicalCms(cms);
+    const claimed = cmsProfiles.get(canonical);
+    if (claimed?.size !== 1) return undefined;
+    const url = claimed.values().next().value!;
+    if (!urlHasCleanCms(url)) return undefined;
+    return url;
+  };
   const contestedComponents = new Set<number>();
   for (const [key, component] of components) {
     if (
       component.graphs.size > 1 ||
       component.urls.size > 1 ||
       component.cms.size > 1 ||
-      [...component.urls].some((url) => (profileGraphs.get(url)?.size ?? 0) > 1) ||
-      [...component.graphs].some((graphId) => (graphProfiles.get(graphId)?.size ?? 0) > 1)
+      [...component.urls].some((url) => (profileGraphs.get(url)?.size ?? 0) > 1 || !urlHasCleanCms(url)) ||
+      [...component.graphs].some((graphId) => (graphProfiles.get(graphId)?.size ?? 0) > 1) ||
+      [...component.cms].some((cms) => (cmsProfiles.get(cms)?.size ?? 0) > 1)
     ) {
       contestedComponents.add(key);
     }
@@ -378,19 +411,9 @@ function identityIndex(
       }
       return true;
     }
-    if ((a.identityKind === "jsonld-id") !== (b.identityKind === "jsonld-id")) {
-      const graph = a.identityKind === "jsonld-id" ? a : b;
-      const graphId = graph === a ? left : right;
-      const otherId = graph === a ? right : left;
-      const graphProfile = graphProfileUrl(graph, graphId);
-      if (graphProfile && graphProfile === otherId) {
-        return (
-          (profileGraphs.get(graphProfile)?.size ?? 0) <= 1 &&
-          (graphProfiles.get(graphId)?.size ?? 0) <= 1 &&
-          (profileCms.get(graphProfile)?.size ?? 0) <= 1
-        );
-      }
-    }
+    const leftProfile = exactProfileUrl(a, left);
+    const rightProfile = exactProfileUrl(b, right);
+    if (leftProfile && leftProfile === rightProfile) return true;
     const key = componentKey(a);
     if (key === undefined || key !== componentKey(b)) return false;
     return !contestedComponents.has(key);
@@ -879,7 +902,17 @@ function resolveAuthors(
       matches,
     ),
   );
-  if (groups.some((members) => members.length < 2)) return [];
+  const hasConflictingExactIdentity = (members: AuthorCandidate[]): boolean => {
+    const seen = new Set<string>();
+    for (const member of members) {
+      const id = candidateIdentity(member);
+      if (!id) continue;
+      if (seen.has(id)) return true;
+      seen.add(id);
+    }
+    return false;
+  };
+  if (groups.some((members) => members.length < 2 || hasConflictingExactIdentity(members))) return [];
   const identityCount = (members: AuthorCandidate[]) => members.filter((member) => !!member.identity).length;
   let first = groups[0];
   let bestIdentities = first ? identityCount(first) : -1;
