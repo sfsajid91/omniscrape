@@ -375,4 +375,47 @@ describe("Quintype collection role isolation", () => {
     expect(result.review).toEqual([]);
     expect(result.editorial).toMatchObject({ ownerName: owner.name, ownerId: owner.id });
   });
+
+  test("correlates trimmed string author and owner IDs across Quintype author collections", () => {
+    const result = parseHtml({
+      html: `<script id="static-page" type="application/json">${JSON.stringify({
+        qt: {
+          data: {
+            author: { id: " 42", name: "Alice Writer", slug: "alice-writer" },
+            authorCollection: {
+              items: [
+                {
+                  story: {
+                    id: "story-1",
+                    title: "Matched collection story",
+                    slug: "matched-collection-story",
+                    "owner-id": " 99",
+                    authors: [
+                      { id: "42 ", name: "Alice Writer", email: "alice@example.org" },
+                      { id: "99 ", name: "Sarah Editor", email: "sarah.editor@example.org" },
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      })}</script>`,
+      pageUrl: "https://publisher.example/author/alice-writer",
+    });
+
+    expect(result.author).toMatchObject({
+      name: "Alice Writer",
+      id: "42",
+      email: "alice@example.org",
+    });
+    expect(result.editorial.ownerEmail).toBe("sarah.editor@example.org");
+    expect(result.review).toEqual([]);
+    expect(
+      result.provenance.some(
+        ({ field, value, entity }) =>
+          field === "author.email" && value === "alice@example.org" && entity === "quintype@publisher.example:42",
+      ),
+    ).toBe(true);
+  });
 });

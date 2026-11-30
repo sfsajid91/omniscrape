@@ -1,4 +1,4 @@
-import { httpUrl } from "../values";
+import { comparableHttpUrl, httpUrl, isAuthorProfileUrl } from "../values";
 
 export type ParserDocument = Document;
 export type ParserElement = Element;
@@ -109,7 +109,7 @@ export function createPageContext(
       }
       const script: ScriptData = {
         id: element.id,
-        type: (element.getAttribute("type") ?? "").toLowerCase().trim(),
+        type: (element.getAttribute("type") ?? "").split(";")[0]?.toLowerCase().trim() ?? "",
         text: value,
         path,
       };
@@ -133,8 +133,11 @@ export function createPageContext(
         path: `link[${linkIndex++}]@href`,
       });
     } else if (!hasBase) {
-      hasBase = true;
-      context.baseUrl = httpUrl(element.getAttribute("href"), pageUrl) ?? pageUrl;
+      const baseHref = httpUrl(element.getAttribute("href"), pageUrl);
+      if (baseHref) {
+        hasBase = true;
+        context.baseUrl = baseHref;
+      }
     }
   }
   return context;
@@ -152,4 +155,136 @@ export function elementPath(element: ParserElement): string {
     current = current.parentElement;
   }
   return parts.reverse().join(" > ");
+}
+
+const COLLECTIVE_DIRECTORY_SEGMENTS = new Set([
+  "team",
+  "staff",
+  "people",
+  "editorial",
+  "newsroom",
+  "contributors",
+  "authors",
+  "writers",
+  "reporters",
+  "journalists",
+  "directory",
+  "masthead",
+]);
+
+const VIEW_QUERY_PARAMS = new Set(["amp", "outputtype", "sort", "order", "orderby"]);
+
+function isViewQueryParam(key: string, value: string): boolean {
+  const lower = key.toLowerCase();
+  if (lower === "page" || lower === "paged") return /^\d+$/.test(value);
+  return VIEW_QUERY_PARAMS.has(lower);
+}
+
+interface NormalizedPageUrl {
+  normalized: string;
+  host: string;
+  segments: string[];
+  hasRoutingQuery: boolean;
+}
+
+function normalizePageScopeUrl(raw: string): NormalizedPageUrl | undefined {
+  const comparable = comparableHttpUrl(raw);
+  if (!comparable) return undefined;
+  try {
+    const parsed = new URL(comparable);
+    const host = parsed.host.toLowerCase().replace(/^www\./, "");
+    const unpaginatedPath = parsed.pathname.replace(/\/page\/\d+\/?$/i, "/");
+    const segments = unpaginatedPath
+      .split("/")
+      .filter(Boolean)
+      .map((segment) => segment.toLowerCase());
+    let routingSearch = "";
+    if (parsed.search) {
+      const remaining = new URLSearchParams();
+      for (const [key, value] of parsed.searchParams) {
+        if (!isViewQueryParam(key, value)) remaining.append(key, value);
+      }
+      const serialized = remaining.toString();
+      if (serialized) routingSearch = `?${serialized}`;
+    }
+    const normalized = comparableHttpUrl(`${parsed.origin}${unpaginatedPath}${routingSearch}`);
+    if (!normalized) return undefined;
+    return {
+      normalized,
+      host,
+      segments,
+      hasRoutingQuery: routingSearch.length > 0,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+interface PageScope {
+  pageUrls: Set<string>;
+  pageHosts: Set<string>;
+}
+
+const pageScopeCache = new WeakMap<PageContext, PageScope>();
+
+function getPageScope(context: PageContext): PageScope {
+  const cached = pageScopeCache.get(context);
+  if (cached) return cached;
+  const pageUrls = new Set<string>();
+  const pageHosts = new Set<string>();
+  const addUrl = (raw: string) => {
+    const info = normalizePageScopeUrl(raw);
+    if (!info) return;
+    pageUrls.add(info.normalized);
+    pageHosts.add(info.host);
+  };
+  addUrl(context.pageUrl);
+  for (const link of context.links) {
+    if (!link.rel.split(/\s+/).includes("canonical")) continue;
+    const href = httpUrl(link.href, context.baseUrl);
+    if (href) addUrl(href);
+  }
+  const scope = { pageUrls, pageHosts };
+  pageScopeCache.set(context, scope);
+  return scope;
+}
+
+export function normalizedPageScopeUrl(url: string): string | undefined {
+  return normalizePageScopeUrl(url)?.normalized;
+}
+
+export function isPageScopeUrl(url: string, context: PageContext): boolean {
+  const info = normalizePageScopeUrl(url);
+  return !!info && getPageScope(context).pageUrls.has(info.normalized);
+}
+
+export function isSameHostSiteRootUrl(url: string, context: PageContext): boolean {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    if (parsed.pathname !== "/" || parsed.search !== "") return false;
+    const host = parsed.host.toLowerCase().replace(/^www\./, "");
+    return getPageScope(context).pageHosts.has(host);
+  } catch {
+    return false;
+  }
+}
+
+export function isIndividualProfileUrl(url: string, context: PageContext, allowPageUrl = false): boolean {
+  const info = normalizePageScopeUrl(url);
+  if (!info) return false;
+  const { pageUrls, pageHosts } = getPageScope(context);
+  if (
+    !info.hasRoutingQuery &&
+    info.segments.length > 0 &&
+    COLLECTIVE_DIRECTORY_SEGMENTS.has(info.segments[info.segments.length - 1]!)
+  ) {
+    return false;
+  }
+  if (allowPageUrl && pageUrls.has(info.normalized)) return true;
+  if (info.segments.length === 0 && !info.hasRoutingQuery) {
+    return !pageHosts.has(info.host);
+  }
+  if (isAuthorProfileUrl(info.normalized)) return true;
+  return !pageUrls.has(info.normalized);
 }

@@ -13,11 +13,18 @@ export interface AuthorCandidate {
   profile: Partial<AuthorProfile>;
   /** Explicit profile URL or publisher-namespaced CMS ID; never a name-derived key. */
   identity?: string;
+  identityKind?: "url" | "jsonld-id" | "cms-id";
+  /** Explicit profile URL, independently of a JSON-LD graph identifier. */
+  profileIdentity?: string;
+  /** Additional explicit profile URLs claimed across split JSON-LD nodes with the same @id. */
+  claimedProfileIdentities?: string[];
   primary: boolean;
   evidence: Partial<Record<keyof AuthorProfile, ValueEvidence>>;
   socialEvidence?: ValueEvidence[];
   /** Explicit source-level shared authorship relation; never inferred from equal rank. */
   authorshipGroups?: string[];
+  /** Scoped non-HTTP @id shared across un-identified split fragments of the same node. */
+  fragmentGroup?: string;
 }
 
 export interface ArticleCandidate {

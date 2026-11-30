@@ -32,6 +32,15 @@ function addField(
   });
 }
 
+function normalizeId(value: unknown): string | number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed.length > 0) return trimmed;
+  }
+  return undefined;
+}
+
 export function correlateQuintypeCollectionEntities(
   root: unknown,
   rootPath: string,
@@ -41,7 +50,7 @@ export function correlateQuintypeCollectionEntities(
 ): void {
   if (!isRecord(root)) return;
   const authorObj = isRecord(root.author) ? root.author : undefined;
-  const authorId = authorObj ? authorObj.id : undefined;
+  const authorId = authorObj ? normalizeId(authorObj.id) : undefined;
   const authorName = authorObj ? personName(authorObj.name ?? authorObj["author-name"]) : undefined;
 
   const explicitUrl = authorObj
@@ -56,15 +65,17 @@ export function correlateQuintypeCollectionEntities(
     } catch {}
   }
   const rootIdentity =
-    explicitUrl ??
-    (authorId !== undefined ? `${sourceName}@${publisherNamespace(context)}:${String(authorId)}` : undefined);
+    explicitUrl ?? (authorId !== undefined ? `${sourceName}@${publisherNamespace(context)}:${authorId}` : undefined);
 
-  const collection = isRecord(root.authorCollection)
-    ? root.authorCollection
+  const collectionKey = isRecord(root.authorCollection)
+    ? "authorCollection"
     : isRecord(root.collection)
-      ? root.collection
+      ? "collection"
       : undefined;
+  const collection = collectionKey ? (root[collectionKey] as Record<string, unknown>) : undefined;
   if (!collection || !Array.isArray(collection.items)) return;
+  if (collectionKey === "collection" && isRecord(root.story)) return;
+  const isAuthorPage = Boolean(authorObj) && !isRecord(root.story);
 
   const seenAuthorEmails = new Set<string>();
   const seenOwnerEmails = new Set<string>();
@@ -78,8 +89,9 @@ export function correlateQuintypeCollectionEntities(
     if (!isRecord(item)) continue;
     const story = isRecord(item.story) ? item.story : undefined;
     if (!story) continue;
-    const ownerId = story["owner-id"] ?? story.ownerId;
-    const itemPath = `${rootPath}.authorCollection.items[${itemIndex}].story`;
+    const rawOwnerId = story["owner-id"] ?? story.ownerId;
+    const ownerId = normalizeId(rawOwnerId);
+    const itemPath = `${rootPath}.${collectionKey}.items[${itemIndex}].story`;
 
     const candidatesToCheck: Array<{ author: Record<string, unknown>; path: string }> = [];
 
@@ -116,7 +128,7 @@ export function correlateQuintypeCollectionEntities(
     for (const { author: cand, path: candPath } of candidatesToCheck) {
       const email = emailAddress(cand.email);
       if (!email) continue;
-      const cId = cand.id;
+      const cId = normalizeId(cand.id);
 
       if (authorId !== undefined && cId !== undefined && String(cId) === String(authorId)) {
         if (!seenAuthorEmails.has(email)) {
@@ -128,7 +140,7 @@ export function correlateQuintypeCollectionEntities(
               primary: true,
               profile: {
                 name,
-                id: typeof cId === "number" ? cId : String(cId),
+                id: cId,
                 ...(rootSlug ? { slug: rootSlug } : {}),
                 email,
                 emails: [email],
@@ -159,7 +171,7 @@ export function correlateQuintypeCollectionEntities(
         }
       }
 
-      if (ownerId !== undefined && cId !== undefined && String(cId) === String(ownerId)) {
+      if (isAuthorPage && ownerId !== undefined && cId !== undefined && String(cId) === String(ownerId)) {
         if (!seenOwnerEmails.has(email)) {
           seenOwnerEmails.add(email);
           addField(out, "editorial.ownerEmail", email, sourceName, `${candPath}.email`, "publisher");
