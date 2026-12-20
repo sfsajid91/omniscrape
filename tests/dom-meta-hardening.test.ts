@@ -85,6 +85,36 @@ describe("DOM/meta attribution isolation and hardening", () => {
     expect(differentKeys.review.map(({ author }) => author.name).sort()).toEqual(["Alice Reporter", "Bob Writer"]);
   });
 
+  test("splits semicolon-separated author meta into co-authors", () => {
+    const authorsOf = (html: string) => parseHtml({ html, pageUrl: storyUrl }).authors.map(({ name }) => name);
+    const meta = (content: string) => `<head><meta name="author" content="${content}"></head>`;
+    expect(authorsOf(meta("Alice Reporter; Bob Writer"))).toEqual(["Alice Reporter", "Bob Writer"]);
+    // Double-encoded entities survive one DOM decode; their `;` terminator is not a separator.
+    expect(authorsOf(meta("Alice &amp;amp; Bob"))).toEqual(["Alice & Bob"]);
+    expect(authorsOf(meta("Conan O&amp;#39;Brien"))).toEqual(["Conan O'Brien"]);
+    // URL path parameters are not split into a fake author.
+    expect(authorsOf(meta("https://news.example/authors/alice;jsessionid=abc123"))).toEqual([]);
+    expect(authorsOf(meta("Senior; Editor"))).toEqual([]);
+
+    const linked = parseHtml({
+      html: `<article><h1>Climate bill passes</h1><p class="byline"><a rel="author" href="/authors/jose">Jos&amp;eacute; Alvarez</a></p></article>`,
+      pageUrl: storyUrl,
+    });
+    expect(linked.authors.map(({ name, slug }) => [name, slug])).toEqual([["José Alvarez", "jose"]]);
+  });
+
+  test.each([
+    "By Alice Smith; Edited by Bob Jones",
+    "By Alice Smith, Edited by Bob Jones",
+    "By Alice Smith | Photos by Bob Jones",
+  ])("drops contributor credits from byline %p", (byline) => {
+    const result = parseHtml({
+      html: `<article><h1>Climate bill passes</h1><p class="byline">${byline}</p></article>`,
+      pageUrl: storyUrl,
+    });
+    expect(result.authors.map(({ name }) => name)).toEqual(["Alice Smith"]);
+  });
+
   test("prefers document title over inline SVG title elements", () => {
     const withHeadTitle = parseHtml({
       html: `<html><head><title>Real Headline</title></head><body><svg><title>Logo Icon</title></svg></body></html>`,

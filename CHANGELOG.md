@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.3] - 2026-12-20
+
+### Fixed
+
+- **Attribution hardening (#15)**: JSON-LD `Person` identity prefers profile `url` over fragment `@id`; URL identities normalize `www.`, protocol, fragments and tracking parameters; names fold diacritics; URL-bearing and name-only co-author groups agree; co-author conflicts stay in `review`.
+- **Attribution isolation**: Comments, related-post cards, dialogs, `aria-hidden` blocks, nested hydration editor/owner objects and `Organization` authors no longer become article authors.
+- **JSON-LD parsing**: Accepts MIME parameters on script `type`, more Schema.org article subtypes, `urn:` graph IDs, indirect `mainEntityOfPage`, BOM and HTML comment or CDATA wrappers (including legacy `<!-- … //-->`), and `givenName`/`familyName` names. `<base target>` no longer blocks a later `<base href>`; inline SVG `<title>` no longer overrides the page title.
+- **Hydration decoders**: Next.js Flight `T` text chunks, `$D` dates, mixed-case record IDs and multi-push newline recovery; static evaluation of `new Date(...)`, template literals, `NaN`, `Infinity`, `var`/`globalThis` assignments and `window.Fusion.globalContent`; `post`/`entry`/`blogPost` story containers; shared DAG nodes are no longer marked `[Circular]`.
+- **Normalizers**: `stripHtml` keeps escaped `<`/`>` text; date-only values agree with same-day timestamps; byline parsing handles `By:` prefixes, credentials, wire agencies, editorial roles and adjacent elements; semicolon-separated author meta splits into co-authors without breaking double-encoded entities or URL parameters; trailing "Edited by"/"Photos by" credits are dropped; site header logos and short navigation links are not articles; email, Mastodon, LinkedIn and null-byte handling improved.
+
+### Performance
+
+- Hydration sources share one decode budget, and large-page DOM extraction no longer repeats LinkeDOM selector calls (about 3.6x faster on the 10,000-section benchmark).
+
 ## [0.2.2] - 2026-11-05
 
 ### Fixed

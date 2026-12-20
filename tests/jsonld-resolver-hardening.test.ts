@@ -12,8 +12,15 @@ describe("Issue #15 JSON-LD hardening", () => {
       `<!-- ${JSON.stringify({ "@type": "NewsArticle", url: pageUrl, author: { "@type": "Person", name: "Html Comment Writer" } })} -->`,
       `<![CDATA[ ${JSON.stringify({ "@type": "NewsArticle", url: pageUrl, author: { "@type": "Person", name: "Cdata Writer" } })} ]]>`,
       `/* <![CDATA[ */ ${JSON.stringify({ "@type": "NewsArticle", url: pageUrl, author: { "@type": "Person", name: "Commented Cdata Writer" } })} /* ]]> */`,
+      `\n<!--\n${JSON.stringify({ "@type": "NewsArticle", url: pageUrl, author: { "@type": "Person", name: "Legacy Comment Writer" } })}\n//-->\n`,
     ];
-    const expected = ["Bom Writer", "Html Comment Writer", "Cdata Writer", "Commented Cdata Writer"];
+    const expected = [
+      "Bom Writer",
+      "Html Comment Writer",
+      "Cdata Writer",
+      "Commented Cdata Writer",
+      "Legacy Comment Writer",
+    ];
     for (const [index, raw] of payloads.entries()) {
       const result = parseHtml({
         html: `<script type="application/ld+json">${raw}</script>`,
