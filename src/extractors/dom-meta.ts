@@ -351,7 +351,7 @@ function splitBylineNames(raw: string, separator?: string): string[] {
       if (cleaned) merged.push(cleaned);
     }
   } else {
-    const tokens = stripped.split(/(\s*(?:,\s*(?:and|&)\s+|,|\||\s+(?:and|&)\s+)\s*)/i);
+    const tokens = stripped.split(/(\s*(?:,\s*(?:and|&)\s+|,|;|\||\s+(?:and|&)\s+)\s*)/i);
     for (let i = 0; i < tokens.length; i += 2) {
       const segment = text(tokens[i]);
       const prevDelimiter = i > 0 ? (tokens[i - 1] ?? "") : "";

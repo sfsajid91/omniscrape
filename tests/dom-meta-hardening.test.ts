@@ -85,6 +85,14 @@ describe("DOM/meta attribution isolation and hardening", () => {
     expect(differentKeys.review.map(({ author }) => author.name).sort()).toEqual(["Alice Reporter", "Bob Writer"]);
   });
 
+  test("splits semicolon-separated author meta into co-authors", () => {
+    const result = parseHtml({
+      html: `<head><meta name="author" content="Alice Reporter; Bob Writer"></head>`,
+      pageUrl: storyUrl,
+    });
+    expect(result.authors.map(({ name }) => name)).toEqual(["Alice Reporter", "Bob Writer"]);
+  });
+
   test("prefers document title over inline SVG title elements", () => {
     const withHeadTitle = parseHtml({
       html: `<html><head><title>Real Headline</title></head><body><svg><title>Logo Icon</title></svg></body></html>`,

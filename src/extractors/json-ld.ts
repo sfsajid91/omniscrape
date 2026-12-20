@@ -82,7 +82,11 @@ function cleanJsonLdText(raw: string): string {
   for (;;) {
     const prev = cleaned;
     if (cleaned.length >= 7 && cleaned.startsWith("<!--") && cleaned.endsWith("-->")) {
-      cleaned = cleaned.slice(4, -3).trim();
+      // Legacy pages close the wrapper as `//-->` so script-aware parsers skip the arrow.
+      cleaned = cleaned
+        .slice(4, -3)
+        .replace(/\/\/\s*$/, "")
+        .trim();
     } else if (cleaned.length >= 12 && cleaned.startsWith("<![CDATA[") && cleaned.endsWith("]]>")) {
       cleaned = cleaned.slice(9, -3).trim();
     } else if (/^\/\*\s*<!\[CDATA\[\s*\*\//.test(cleaned) && /\/\*\s*\]\]>\s*\*\/$/.test(cleaned)) {
