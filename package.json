@@ -1,6 +1,6 @@
 {
   "name": "@sfsajid91/omniscrape",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "HTML metadata and author parser with source-aware JSON-LD, DOM, and hydration extraction",
   "homepage": "https://github.com/sfsajid91/omniscrape#readme",
   "repository": {
