@@ -44,6 +44,8 @@ const NON_ARTICLE_CLASS_RE =
 const LEGAL_PATH_RE = /\/(?:privacy(?:-policy)?|terms(?:-of-service)?|cookies?|cookie-policy)\/?$/i;
 
 const GENERATIONAL_SUFFIX = /^(?:Jr\.?|Sr\.?|II|III|IV)$/i;
+const CONTRIBUTOR_CREDIT =
+  /^(?:edited|editing|photos?|photographs?|photography|illustrations?|graphics|video|produced|translated|additional\s+reporting)\s+by\b/i;
 const CREDENTIALS = new Set([
   "phd",
   "md",
@@ -336,7 +338,7 @@ function splitBylineNames(raw: string, separator?: string): string[] {
       ?.replace(/^(?:(?:(?:written|published|reported|edited)\s+by|by)(?:\s*:\s*|\s+|$)|author\s*:\s*)/i, "")
       .trim() ?? "";
   if (!stripped) return [];
-  const roleWords = stripped.toLowerCase().replace(/,/g, "").split(/\s+/);
+  const roleWords = stripped.toLowerCase().replace(/[,;]/g, "").split(/\s+/);
   if (
     roleWords.length > 1 &&
     EDITORIAL_ROLES.has(roleWords.at(-1)!) &&
@@ -351,12 +353,16 @@ function splitBylineNames(raw: string, separator?: string): string[] {
       if (cleaned) merged.push(cleaned);
     }
   } else {
-    const tokens = stripped.split(/(\s*(?:,\s*(?:and|&)\s+|,|;|\||\s+(?:and|&)\s+)\s*)/i);
+    // `;` splits only when it is not an entity terminator (double-encoded `&amp;amp;`) and is followed by
+    // whitespace or the end, so URL path parameters like `;jsessionid=` stay intact.
+    const tokens = stripped.split(
+      /(\s*(?:,\s*(?:and|&)\s+|,|(?<!&(?:#\d+|#x[0-9a-f]+|[a-z][a-z0-9]*));(?=\s|$)|\||\s+(?:and|&)\s+)\s*)/i,
+    );
     for (let i = 0; i < tokens.length; i += 2) {
       const segment = text(tokens[i]);
       const prevDelimiter = i > 0 ? (tokens[i - 1] ?? "") : "";
       if (!segment) continue;
-      if (prevDelimiter.trim() === "," && merged.length > 0 && GENERATIONAL_SUFFIX.test(segment)) {
+      if (/^[,;]$/.test(prevDelimiter.trim()) && merged.length > 0 && GENERATIONAL_SUFFIX.test(segment)) {
         merged[merged.length - 1] = `${merged[merged.length - 1]}, ${segment}`;
       } else {
         merged.push(segment);
@@ -375,6 +381,7 @@ function splitBylineNames(raw: string, separator?: string): string[] {
   const isMultiPart = merged.length > 1;
   return merged.filter((part, index) => {
     if (isCredential(part) || isWireAgency(part)) return false;
+    if (index > 0 && CONTRIBUTOR_CREDIT.test(part)) return false;
     if (isJobTitle(part, isMultiPart && index > 0)) return false;
     return true;
   });
